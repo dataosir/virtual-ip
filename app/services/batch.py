@@ -8,6 +8,7 @@ from typing import Any
 from app.config import EXPORT_DIR
 from app.services.jobs import enqueue_produce
 from app.services.manuscript_loader import load_manuscript
+from app.store import job_store
 
 _TEXT_SUFFIXES = {".md", ".txt", ".markdown"}
 
@@ -62,6 +63,7 @@ def enqueue_batch(
     force: bool = False,
     default_rights_kind: str | None = None,
     default_rights_source: str | None = None,
+    book_id: str | None = None,
 ) -> dict[str, Any]:
     paths: list[Path] = []
     if manuscript_paths:
@@ -90,6 +92,19 @@ def enqueue_batch(
                 }
             )
             continue
+        if not force:
+            active = job_store.find_active_job(
+                ip_id=ip_id, manuscript_path=str(path)
+            )
+            if active is not None:
+                skipped.append(
+                    {
+                        "manuscript_path": str(path),
+                        "reason": "job_pending",
+                        "job_id": active["id"],
+                    }
+                )
+                continue
         episode_id, existing = expected_audio_exists(
             ip_id=ip_id,
             manuscript_path=path,
@@ -114,6 +129,7 @@ def enqueue_batch(
             reading_style=reading_style,
             default_rights_kind=default_rights_kind,
             default_rights_source=default_rights_source,
+            book_id=book_id,
         )
         queued.append(
             {

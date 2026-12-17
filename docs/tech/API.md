@@ -17,6 +17,12 @@
 | `GET` | `/api/episodes/{ip_id}/{episode_id}/upload-guide` | `netease-upload.md` |
 | `PATCH` | `/api/episodes/{ip_id}/{episode_id}/status` | 迁移状态 |
 | `POST` | `/api/rights/check` | 文稿权利预检 |
+| `POST` | `/api/books/split-preview` | 上传整本（TXT/MD/EPUB/DOCX）预览自动拆章结果，不落盘 |
+| `POST` | `/api/books/import` | 整本导入：自动拆章落盘 + 可选批量入队 |
+| `GET` | `/api/books?ip_id=` | 已导入书籍列表（含任务进度汇总） |
+| `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径 |
+| `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
+| `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json` |
 | `POST` | `/api/uploads` | multipart 上传已切好文稿，可选入队 |
 | `POST` | `/api/compose` | JSON 粘贴文本 → 落盘文稿并异步入队（工厂页口述） |
 | `POST` | `/api/preview` | 合成前短片试听（截断正文，默认 edge，返回 mp3，不入队） |
@@ -27,6 +33,36 @@
 | `GET` | `/api/jobs/{job_id}` | 查询任务状态 |
 
 音频命名：与源文稿 **stem** 相同（如 `ch03-夜雨.mp3`），不再固定 `episode.mp3`。
+
+### Book import（整本导入）
+
+支持 `.txt` / `.md` / `.markdown` / `.epub` / `.docx`，≤ 30 MB。自动拆章规则：
+
+- EPUB：按 OPF spine 文档 + 标题切分（最可靠）
+- DOCX：按 `Heading 1..6` 样式切分
+- Markdown：按重复出现的标题层级切分
+- TXT：按「第X章/回/卷/节/篇」「Chapter N」「序章/前言/楔子/尾声…」等标题行切分；无章节标题则整本作为单章
+
+```bash
+# 先预览拆章
+curl -X POST http://127.0.0.1:8091/api/books/split-preview \
+  -F file=@整本书.epub
+
+# 导入并批量入队（front matter 自动写入 episode_id / title / rights / book_id）
+curl -X POST http://127.0.0.1:8091/api/books/import \
+  -F ip_id=demo-reader -F rights_kind=public_domain -F rights_source=公版 \
+  -F enqueue=true -F tts_provider=edge -F file=@整本书.epub
+
+# 查询整本进度
+curl http://127.0.0.1:8091/api/books/demo-reader/<book_id>
+
+# 全部完成后打包取走章节音频
+curl -OJ http://127.0.0.1:8091/api/books/demo-reader/<book_id>/export.zip
+```
+
+返回包含 `book_id` / `chapters`（每章 `episode_id`、`status`、`job_id`、`audio_path`）/ `jobs`（`queued`/`running`/`succeeded`/`failed`/`pending`）/ `queued_count` / `skipped_count`。  
+`rights_kind` 仅接受 `original` / `public_domain` / `licensed`；章节文稿落在 `data/uploads/books/<ip>/<book_id>/`。  
+可用 `GET /api/episodes/{ip_id}/{episode_id}/audio` 逐章试听；相同章节重复入队会跳过 `audio_exists` 或 `job_pending`。
 
 ### Compose（粘贴文本）
 
@@ -117,6 +153,7 @@ POST /api/rights/check
 
 ```bash
 python -m app.cli produce --ip <id> --manuscript <path> [--tts edge|mock]
+python -m app.cli import-book --ip <id> --file <整本.txt|.md|.epub|.docx> --rights-kind original|public_domain|licensed [--tts edge|mock] [--force] [--split-only] [--no-wait]
 python -m app.cli list [--ip <id>] [--status produced] [--json]
 python -m app.cli show --ip <id> --episode <ep>
 python -m app.cli rights-check --manuscript <path>

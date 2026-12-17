@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import io
+import json
 import logging
+import os
 import re
 import shutil
+import tempfile
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -17,14 +20,19 @@ from starlette.background import BackgroundTask
 from app import __version__
 from app.config import (
     BASE_DIR,
+    QWEN_TTS_VOICE_CHOICES,
+    QWEN_VOICE_POLL_INTERVAL_SEC,
+    QWEN_VOICE_POLL_TIMEOUT_SEC,
     TTS_BREATH_ENABLED,
     TTS_PROVIDER,
     TTS_VOICE_CHOICES,
     UPLOAD_DIR,
+    VOICE_PREVIEW_DIR,
     ensure_dirs,
 )
 from app.models.domain import EPISODE_STATUSES, EpisodeStatus
 from app.models.schemas import (
+    BookEnqueueRequest,
     ComposeRequest,
     ComposeResponse,
     EpisodeDetail,
@@ -40,6 +48,8 @@ from app.models.schemas import (
     ProduceJobAccepted,
     ProduceRequest,
     ProduceResponse,
+    QwenVoiceCreateResponse,
+    QwenVoiceDesignRequest,
     RightsCheckRequest,
     RightsCheckResponse,
     StatusCatalogResponse,
@@ -48,12 +58,33 @@ from app.models.schemas import (
     UploadResponse,
 )
 from app.services.batch import enqueue_batch
+from app.services.book_import import (
+    MAX_BOOK_BYTES,
+    BookImportError,
+    book_detail,
+    enqueue_book,
+    list_books,
+    save_book,
+    split_book_bytes,
+)
 from app.services.expressiveness import list_presets
 from app.services.ip_loader import list_ips
 from app.services.jobs import enqueue_produce, start_worker, stop_worker
 from app.services.manuscript_loader import load_manuscript
 from app.services.pipeline import PipelineError, produce_episode
 from app.services.preview import clip_for_preview, preview_temp_mp3
+from app.services.qwen_voices import (
+    MAX_CLONE_AUDIO_BYTES,
+    QwenVoiceError,
+    QwenVoiceValidationError,
+    audio_bytes_to_data_uri,
+    create_clone_voice,
+    create_design_voice,
+    delete_voice,
+    list_voices,
+    poll_voice_ready,
+    query_voice,
+)
 from app.services.rights_check import check_rights
 from app.services.tts_providers import list_provider_names, provider_status
 from app.services.status import ALLOWED_TRANSITIONS, StatusError
@@ -125,6 +156,7 @@ def _job_response(row: dict) -> JobStatusResponse:
         tts_provider=row.get("tts_provider") or "",
         voice_id=row.get("voice_id") or "",
         reading_style=row.get("reading_style") or "",
+        book_id=row.get("book_id") or "",
         status=row["status"],
         error=row.get("error") or "",
         episode_id=row.get("episode_id") or "",
@@ -209,7 +241,11 @@ def health() -> HealthResponse:
         jobs=JobCounts(**counts),
         ffmpeg_available=bool(shutil.which("ffmpeg")),
         breath_enabled=bool(TTS_BREATH_ENABLED and shutil.which("ffmpeg")),
-        voices=list(TTS_VOICE_CHOICES),
+        voices=list(
+            QWEN_TTS_VOICE_CHOICES
+            if (TTS_PROVIDER or "edge").strip().lower() == "qwen"
+            else TTS_VOICE_CHOICES
+        ),
         reading_presets=list_presets(),
         tts_providers=list_provider_names(),
         tts=provider_status(),
@@ -456,7 +492,7 @@ async def upload_manuscripts(
 
 @app.post("/api/preview")
 def preview_speech(req: PreviewRequest):
-    """合成前短片试听：截断正文，默认 edge，返回 mp3（不入队）。"""
+    """合成前短片试听：截断正文，默认 edge，返回音频（不入队）。"""
     if req.ip_id not in list_ips():
         raise HTTPException(status_code=400, detail=f"未知 IP: {req.ip_id}")
     body = (req.text or "").strip()
@@ -485,12 +521,422 @@ def preview_speech(req: PreviewRequest):
         except OSError:
             pass
 
+    suffix = path.suffix.lower() or ".mp3"
+    media = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".flac": "audio/flac",
+    }.get(suffix, "audio/mpeg")
     return FileResponse(
         path,
-        media_type="audio/mpeg",
-        filename="preview.mp3",
+        media_type=media,
+        filename=f"preview{suffix}",
         background=BackgroundTask(_cleanup),
         headers={"Cache-Control": "no-store"},
+    )
+
+
+_QWEN_VOICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_PREVIEW_MEDIA = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "pcm": "application/octet-stream",
+}
+
+
+def _safe_voice_id(voice_id: str) -> str:
+    value = (voice_id or "").strip()
+    if not _QWEN_VOICE_ID_RE.match(value) or ".." in value:
+        raise HTTPException(status_code=400, detail="非法 voice_id")
+    return value
+
+
+def _save_voice_preview(voice_id: str, data: bytes, fmt: str) -> str:
+    ext = (fmt or "wav").strip().lower()
+    if ext not in _PREVIEW_MEDIA:
+        ext = "wav"
+    if not data or not _QWEN_VOICE_ID_RE.match(voice_id) or ".." in voice_id:
+        return ""
+    VOICE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    target = VOICE_PREVIEW_DIR / f"{voice_id}.{ext}"
+    target.write_bytes(data)
+    return f"/api/qwen/voices/{voice_id}/preview"
+
+
+async def _poll_voice_status(voice_id: str) -> tuple[str, bool, str]:
+    try:
+        polled = await poll_voice_ready(
+            voice_id,
+            timeout_sec=QWEN_VOICE_POLL_TIMEOUT_SEC,
+            interval_sec=QWEN_VOICE_POLL_INTERVAL_SEC,
+        )
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    status = str(polled.get("status") or "")
+    ready = status.upper() == "OK"
+    request_id = polled.get("request_id") or ""
+    return status, ready, request_id
+
+
+@app.post("/api/qwen/voices/design", response_model=QwenVoiceCreateResponse)
+async def qwen_voice_design(
+    req: QwenVoiceDesignRequest,
+) -> QwenVoiceCreateResponse:
+    """Qwen 音色设计：文字描述生成新音色（带试听音频）。"""
+    try:
+        created = await create_design_voice(
+            voice_prompt=req.voice_prompt,
+            preview_text=req.preview_text,
+            target_model=req.target_model,
+            prefix=req.prefix,
+            language_hints=req.language_hints,
+            sample_rate=req.sample_rate,
+            response_format=req.response_format,
+        )
+    except QwenVoiceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    voice_id = created["voice_id"]
+    preview_url = _save_voice_preview(
+        voice_id,
+        created.get("preview_audio") or b"",
+        created.get("preview_format") or req.response_format,
+    )
+    status = ""
+    ready = False
+    request_id = created.get("request_id") or ""
+    if req.wait:
+        status, ready, polled_request_id = await _poll_voice_status(voice_id)
+        request_id = polled_request_id or request_id
+    message = (
+        "音色已就绪，可用于合成"
+        if ready
+        else ("音色审核中，稍后用 GET /api/qwen/voices/{id} 查询" if req.wait else "音色已创建")
+    )
+    return QwenVoiceCreateResponse(
+        ok=True,
+        voice_id=voice_id,
+        target_model=created.get("target_model") or "",
+        status=status,
+        ready=ready,
+        preview_audio_url=preview_url,
+        request_id=request_id,
+        message=message,
+    )
+
+
+@app.post("/api/qwen/voices/clone", response_model=QwenVoiceCreateResponse)
+async def qwen_voice_clone(
+    consent: bool = Form(default=False),
+    audio: UploadFile | None = File(default=None),
+    audio_url: str | None = Form(default=None),
+    target_model: str | None = Form(default=None),
+    prefix: str | None = Form(default=None),
+    language_hint: str | None = Form(default=None),
+    max_prompt_audio_length: float | None = Form(default=None),
+    enable_preprocess: bool | None = Form(default=None),
+    enable_volume_normalization: bool | None = Form(default=None),
+    wait: bool = Form(default=True),
+) -> QwenVoiceCreateResponse:
+    """Qwen 声音复刻：上传本人/已授权参考音频（或公网 URL）创建音色。"""
+    if not consent:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "声音复刻需确认 consent=true：仅可复刻本人或已获明确授权的声音，"
+                "禁止复刻他人或明星声纹"
+            ),
+        )
+    audio_source = ""
+    if audio is not None and audio.filename:
+        data = await audio.read(MAX_CLONE_AUDIO_BYTES + 1)
+        try:
+            audio_source = audio_bytes_to_data_uri(data, audio.filename)
+        except QwenVoiceValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    elif audio_url and audio_url.strip():
+        audio_source = audio_url.strip()
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="请上传参考音频文件（audio）或提供公网音频链接（audio_url）",
+        )
+
+    hints = [language_hint] if language_hint and language_hint.strip() else None
+    try:
+        created = await create_clone_voice(
+            audio_source=audio_source,
+            target_model=target_model,
+            prefix=prefix,
+            language_hints=hints,
+            max_prompt_audio_length=max_prompt_audio_length,
+            enable_preprocess=enable_preprocess,
+            enable_volume_normalization=enable_volume_normalization,
+        )
+    except QwenVoiceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    voice_id = created["voice_id"]
+    status = ""
+    ready = False
+    request_id = created.get("request_id") or ""
+    if wait:
+        status, ready, polled_request_id = await _poll_voice_status(voice_id)
+        request_id = polled_request_id or request_id
+    message = (
+        "音色已就绪，可用于合成"
+        if ready
+        else ("音色审核中，稍后用 GET /api/qwen/voices/{id} 查询" if wait else "音色已创建")
+    )
+    return QwenVoiceCreateResponse(
+        ok=True,
+        voice_id=voice_id,
+        target_model=created.get("target_model") or "",
+        status=status,
+        ready=ready,
+        preview_audio_url="",
+        request_id=request_id,
+        message=message,
+    )
+
+
+@app.get("/api/qwen/voices")
+async def qwen_voice_list(
+    prefix: str | None = Query(default=None),
+    page_index: int = Query(default=0, ge=0),
+    page_size: int = Query(default=10, ge=1, le=100),
+) -> dict:
+    try:
+        return await list_voices(
+            prefix=prefix, page_index=page_index, page_size=page_size
+        )
+    except QwenVoiceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/qwen/voices/{voice_id}")
+async def qwen_voice_detail(voice_id: str) -> dict:
+    value = _safe_voice_id(voice_id)
+    try:
+        return await query_voice(value)
+    except QwenVoiceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.delete("/api/qwen/voices/{voice_id}")
+async def qwen_voice_delete(voice_id: str) -> dict:
+    value = _safe_voice_id(voice_id)
+    try:
+        return await delete_voice(value)
+    except QwenVoiceValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except QwenVoiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/qwen/voices/{voice_id}/preview")
+def qwen_voice_preview(voice_id: str) -> FileResponse:
+    value = _safe_voice_id(voice_id)
+    for ext in ("wav", "mp3", "pcm"):
+        candidate = VOICE_PREVIEW_DIR / f"{value}.{ext}"
+        if candidate.is_file():
+            return FileResponse(
+                candidate,
+                media_type=_PREVIEW_MEDIA[ext],
+                filename=candidate.name,
+                headers={"Cache-Control": "no-store"},
+            )
+    raise HTTPException(status_code=404, detail="音色试听不存在")
+
+
+@app.post("/api/books/split-preview")
+async def books_split_preview(file: UploadFile = File(...)) -> dict:
+    """仅预览整本拆章结果，不落盘、不入队。"""
+    data = await file.read(MAX_BOOK_BYTES + 1)
+    if len(data) > MAX_BOOK_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+        )
+    try:
+        parsed = split_book_bytes(file.filename or "book", data)
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    chapters = [
+        {
+            "index": idx,
+            "title": ch.title,
+            "chars": len(ch.body),
+            "preview": ch.body[:80],
+        }
+        for idx, ch in enumerate(parsed.chapters, start=1)
+    ]
+    return {
+        "ok": True,
+        "title": parsed.title,
+        "source_format": parsed.source_format,
+        "chapter_count": len(chapters),
+        "chapters": chapters,
+    }
+
+
+@app.post("/api/books/import")
+async def books_import(
+    ip_id: str = Form(...),
+    file: UploadFile = File(...),
+    rights_kind: str = Form(default="original"),
+    rights_source: str = Form(default="整本导入"),
+    enqueue: bool = Form(default=True),
+    tts_provider: str | None = Form(default=None),
+    voice_id: str | None = Form(default=None),
+    reading_style: str | None = Form(default=None),
+    force: bool = Form(default=False),
+) -> dict:
+    """整本导入：自动拆章 → 落盘章节文稿 → 可选批量入队。"""
+    if ip_id not in list_ips():
+        raise HTTPException(status_code=400, detail=f"未知 IP: {ip_id}")
+    data = await file.read(MAX_BOOK_BYTES + 1)
+    if len(data) > MAX_BOOK_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+        )
+    try:
+        meta = save_book(
+            data,
+            file.filename or "book",
+            ip_id=ip_id,
+            rights_kind=rights_kind,
+            rights_source=rights_source,
+        )
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    queued: list[dict] = []
+    skipped: list[dict] = []
+    if enqueue:
+        try:
+            batch = enqueue_book(
+                ip_id=ip_id,
+                book_id=meta["book_id"],
+                tts_provider=tts_provider,
+                voice_id=voice_id,
+                reading_style=reading_style,
+                force=force,
+            )
+        except (FileNotFoundError, BookImportError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        queued = batch["queued"]
+        skipped = batch["skipped"]
+    try:
+        detail = book_detail(ip_id, meta["book_id"])
+    except (FileNotFoundError, BookImportError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        **detail,
+        "queued": queued,
+        "skipped": skipped,
+        "queued_count": len(queued),
+        "skipped_count": len(skipped),
+    }
+
+
+@app.get("/api/books")
+def books_list(ip_id: str | None = Query(default=None)) -> dict:
+    try:
+        return {"books": list_books(ip_id=ip_id)}
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/books/{ip_id}/{book_id}")
+def books_detail(ip_id: str, book_id: str) -> dict:
+    try:
+        return book_detail(ip_id, book_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/books/{ip_id}/{book_id}/enqueue")
+def books_enqueue(ip_id: str, book_id: str, req: BookEnqueueRequest) -> dict:
+    try:
+        batch = enqueue_book(
+            ip_id=ip_id,
+            book_id=book_id,
+            tts_provider=req.tts_provider,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            force=req.force,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    detail = book_detail(ip_id, book_id)
+    return {**batch, "book": detail}
+
+
+@app.get("/api/books/{ip_id}/{book_id}/export.zip")
+def books_export_zip(ip_id: str, book_id: str) -> FileResponse:
+    """打包已产出的章节音频 + 书籍元数据，便于一次性取走。"""
+    try:
+        detail = book_detail(ip_id, book_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    audio_files: list[tuple[str, Path]] = []
+    for ch in detail.get("chapters") or []:
+        raw = ch.get("audio_path") or ""
+        if not raw:
+            continue
+        audio = Path(raw)
+        if audio.is_file():
+            audio_files.append((audio.name, audio))
+    if not audio_files:
+        raise HTTPException(status_code=404, detail="尚未产出任何章节音频")
+
+    fd, tmp_name = tempfile.mkstemp(prefix="vip-book-", suffix=".zip")
+    os.close(fd)
+    Path(tmp_name).unlink(missing_ok=True)
+    try:
+        with zipfile.ZipFile(tmp_name, "w", zipfile.ZIP_DEFLATED) as zf:
+            for arcname, path in audio_files:
+                zf.write(path, arcname=arcname)
+            zf.writestr(
+                "book.json",
+                json.dumps(detail, ensure_ascii=False, indent=2),
+            )
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+
+    def _cleanup() -> None:
+        try:
+            Path(tmp_name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    safe_title = re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", detail.get("title") or book_id)
+    return FileResponse(
+        tmp_name,
+        media_type="application/zip",
+        filename=f"{safe_title.strip('-') or book_id}.zip",
+        background=BackgroundTask(_cleanup),
     )
 
 
@@ -581,9 +1027,12 @@ def produce_batch(req: ProduceBatchRequest) -> ProduceBatchResponse:
 def list_produce_jobs(
     status: str | None = Query(default=None),
     ip_id: str | None = Query(default=None),
+    book_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> JobListResponse:
-    rows = job_store.list_jobs(status=status, ip_id=ip_id, limit=limit)
+    rows = job_store.list_jobs(
+        status=status, ip_id=ip_id, book_id=book_id, limit=limit
+    )
     return JobListResponse(jobs=[_job_response(r) for r in rows])
 
 

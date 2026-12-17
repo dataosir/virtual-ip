@@ -145,3 +145,181 @@ def test_health_exposes_tts_providers():
     body = TestClient(app).get("/api/health").json()
     assert "cosyvoice" in body["tts_providers"]
     assert "active" in body["tts"]
+
+
+def _make_wav_bytes(seconds: float = 0.05, rate: int = 24000) -> bytes:
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"\x00\x00" * int(rate * seconds))
+    return buf.getvalue()
+
+
+def test_registry_includes_qwen():
+    assert "qwen" in list_provider_names()
+
+
+def test_qwen_available_requires_api_key(monkeypatch):
+    from app.services.tts_providers.qwen import QwenTtsProvider
+
+    eng = QwenTtsProvider()
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_API_KEY", "")
+    assert eng.available() is False
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_API_KEY", "sk-test")
+    assert eng.available() is True
+
+
+def test_qwen_resolve_voice_falls_back_from_edge_name(monkeypatch):
+    from app.services.tts_providers.qwen import QwenTtsProvider
+
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_VOICE", "Cherry")
+    eng = QwenTtsProvider()
+    assert eng.resolve_voice("zh-CN-XiaoxiaoNeural") == "Cherry"
+    assert eng.resolve_voice("") == "Cherry"
+    assert eng.resolve_voice("Serena") == "Serena"
+
+
+def test_qwen_split_text_respects_limit_and_breaks_on_punctuation():
+    from app.services.tts_providers.qwen import _split_text
+
+    text = "第一句话。" * 120
+    chunks = _split_text(text, 100)
+    assert len(chunks) > 1
+    assert all(len(c) <= 100 for c in chunks)
+    assert all(c.endswith("。") for c in chunks[:-1])
+    assert "".join(chunks) == text
+
+
+def test_qwen_http_success_downloads_wav(monkeypatch, tmp_path: Path):
+    import asyncio
+
+    from app.services.tts_providers.qwen import QwenTtsProvider
+
+    wav = _make_wav_bytes()
+    captured: dict = {}
+
+    class _PostResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "status_code": 200,
+                "output": {
+                    "audio": {
+                        "url": "https://oss.example.com/a.wav?Expires=1",
+                        "data": "",
+                    }
+                },
+            }
+
+    class _GetResp:
+        status_code = 200
+        content = wav
+        headers = {"content-type": "audio/wav"}
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return _PostResp()
+
+        async def get(self, url):
+            captured["download_url"] = url
+            return _GetResp()
+
+    monkeypatch.setattr("app.services.tts_providers.qwen.httpx.AsyncClient", _Client)
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        "app.services.tts_providers.qwen.QWEN_TTS_BASE_URL",
+        "https://dashscope.aliyuncs.com/api/v1",
+    )
+    monkeypatch.setattr(
+        "app.services.tts_providers.qwen.QWEN_TTS_MODEL", "qwen3-tts-flash"
+    )
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_VOICE", "Cherry")
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_LANGUAGE", "Chinese")
+
+    eng = QwenTtsProvider()
+    out = asyncio.run(
+        eng.synthesize(
+            SynthesizeRequest(
+                text="今天天气很好。",
+                out_path=tmp_path / "out.mp3",
+                voice="zh-CN-XiaoxiaoNeural",
+            )
+        )
+    )
+    assert captured["url"].endswith("/services/aigc/multimodal-generation/generation")
+    assert captured["headers"]["Authorization"] == "Bearer sk-test"
+    assert captured["json"] == {
+        "model": "qwen3-tts-flash",
+        "input": {"text": "今天天气很好。", "voice": "Cherry", "language_type": "Chinese"},
+    }
+    assert captured["download_url"].startswith("https://oss.example.com/")
+    assert out.suffix == ".wav"
+    assert out.read_bytes() == wav
+
+
+def test_qwen_http_error_surfaces_code(monkeypatch, tmp_path: Path):
+    import asyncio
+    import json
+
+    from app.services.tts_providers.qwen import QwenTtsProvider
+
+    class _Resp:
+        status_code = 400
+        text = '{"code": "InvalidParameter", "message": "voice not found", "request_id": "req-1"}'
+
+        def json(self):
+            return json.loads(self.text)
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            return _Resp()
+
+    monkeypatch.setattr("app.services.tts_providers.qwen.httpx.AsyncClient", _Client)
+    monkeypatch.setattr("app.services.tts_providers.qwen.QWEN_TTS_API_KEY", "sk-test")
+
+    eng = QwenTtsProvider()
+    with pytest.raises(RuntimeError, match="InvalidParameter"):
+        asyncio.run(
+            eng.synthesize(
+                SynthesizeRequest(text="你好。", out_path=tmp_path / "out.mp3")
+            )
+        )
+
+
+def test_qwen_health_exposes_config_status():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    body = TestClient(app).get("/api/health").json()
+    assert "qwen" in body["tts"]
+    assert "api_key_configured" in body["tts"]["qwen"]
+    assert "model" in body["tts"]["qwen"]

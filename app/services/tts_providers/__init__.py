@@ -1,4 +1,4 @@
-"""可插拔 TTS：mock | edge | cosyvoice（后续 azure 等同此注册）。"""
+"""可插拔 TTS：mock | edge | qwen（阿里百炼）| cosyvoice（后续 azure 等同此注册）。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,14 @@ from app.services.tts_providers.base import SynthesizeRequest, TtsProvider
 from app.services.tts_providers.cosyvoice import CosyVoiceProvider
 from app.services.tts_providers.edge import EdgeProvider
 from app.services.tts_providers.mock import MockProvider
+from app.services.tts_providers.qwen import QwenTtsProvider
 
 logger = logging.getLogger(__name__)
 
 _REGISTRY: dict[str, TtsProvider] = {
     "mock": MockProvider(),
     "edge": EdgeProvider(),
+    "qwen": QwenTtsProvider(),
     "cosyvoice": CosyVoiceProvider(),
 }
 
@@ -42,17 +44,35 @@ def resolve_provider_chain(name: str | None = None) -> list[TtsProvider]:
 
 def provider_status() -> dict:
     """供 health：配置态，不强制远程探活。"""
-    from app.config import COSYVOICE_REF_WAV, COSYVOICE_URL
+    from app.config import (
+        COSYVOICE_REF_WAV,
+        COSYVOICE_URL,
+        QWEN_TTS_BASE_URL,
+        QWEN_TTS_MODEL,
+        QWEN_TTS_VOICE,
+        QWEN_VOICE_PREFIX,
+        QWEN_VOICE_TARGET_MODEL,
+    )
     from app.services.tts_providers.cosyvoice import probe_reachable
 
     cosy = _REGISTRY["cosyvoice"]
     assert isinstance(cosy, CosyVoiceProvider)
     ref = cosy.resolve_ref(None)
     url_ok = bool((COSYVOICE_URL or "").strip())
+    qwen = _REGISTRY["qwen"]
+    assert isinstance(qwen, QwenTtsProvider)
     return {
         "active": (TTS_PROVIDER or "edge").strip().lower(),
         "fallback": (TTS_FALLBACK or "").strip().lower() or None,
         "available": {n: p.available() for n, p in _REGISTRY.items()},
+        "qwen": {
+            "api_key_configured": qwen.available(),
+            "base_url": QWEN_TTS_BASE_URL,
+            "model": QWEN_TTS_MODEL,
+            "voice": QWEN_TTS_VOICE,
+            "voice_target_model": QWEN_VOICE_TARGET_MODEL,
+            "voice_prefix": QWEN_VOICE_PREFIX,
+        },
         "cosyvoice": {
             "url_configured": url_ok,
             "ref_wav": str(ref) if ref else (COSYVOICE_REF_WAV or None),

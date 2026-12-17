@@ -139,6 +139,7 @@ class JobStatusResponse(BaseModel):
     tts_provider: str = ""
     voice_id: str = ""
     reading_style: str = ""
+    book_id: str = ""
     status: Literal["queued", "running", "succeeded", "failed"]
     error: str = ""
     episode_id: str = ""
@@ -154,6 +155,13 @@ class JobStatusResponse(BaseModel):
 
 class JobListResponse(BaseModel):
     jobs: list[JobStatusResponse] = Field(default_factory=list)
+
+
+class BookEnqueueRequest(BaseModel):
+    tts_provider: str | None = None
+    voice_id: str | None = None
+    reading_style: str | None = None
+    force: bool = False
 
 
 class EpisodeSummary(BaseModel):
@@ -217,3 +225,25 @@ class StatusCatalogResponse(BaseModel):
 RightsKindLiteral = Literal[
     "original", "public_domain", "licensed", "unauthorized", "unknown"
 ]
+
+
+class QwenVoiceDesignRequest(BaseModel):
+    voice_prompt: str = Field(..., min_length=1, max_length=500)
+    preview_text: str = Field(..., min_length=15, max_length=200)
+    target_model: str | None = None
+    prefix: str | None = None
+    language_hints: list[str] = Field(default_factory=lambda: ["zh"])
+    sample_rate: Literal[16000, 24000, 48000] = 24000
+    response_format: Literal["wav", "mp3", "pcm"] = "wav"
+    wait: bool = True
+
+
+class QwenVoiceCreateResponse(BaseModel):
+    ok: bool = True
+    voice_id: str
+    target_model: str = ""
+    status: str = ""
+    ready: bool = False
+    preview_audio_url: str = ""
+    request_id: str = ""
+    message: str = ""

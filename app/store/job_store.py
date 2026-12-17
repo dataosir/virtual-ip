@@ -61,6 +61,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         "default_rights_kind": "TEXT NOT NULL DEFAULT ''",
         "default_rights_source": "TEXT NOT NULL DEFAULT ''",
         "reading_style": "TEXT NOT NULL DEFAULT ''",
+        "book_id": "TEXT NOT NULL DEFAULT ''",
     }
     for name, decl in additions.items():
         if name in existing:
@@ -86,6 +87,7 @@ def create_job(
     default_rights_kind: str | None = None,
     default_rights_source: str | None = None,
     reading_style: str | None = None,
+    book_id: str | None = None,
 ) -> dict[str, Any]:
     job_id = uuid.uuid4().hex
     now = _now()
@@ -95,8 +97,8 @@ def create_job(
             INSERT INTO produce_jobs (
                 id, ip_id, manuscript_path, tts_provider, status,
                 voice_id, default_rights_kind, default_rights_source,
-                reading_style, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)
+                reading_style, book_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -107,6 +109,7 @@ def create_job(
                 default_rights_kind or "",
                 default_rights_source or "",
                 reading_style or "",
+                book_id or "",
                 now,
                 now,
             ),
@@ -115,6 +118,25 @@ def create_job(
     job = get_job(job_id)
     assert job is not None
     return job
+
+
+def find_active_job(
+    *, ip_id: str, manuscript_path: str
+) -> dict[str, Any] | None:
+    if not _db_path().is_file():
+        return None
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT * FROM produce_jobs
+            WHERE ip_id=? AND manuscript_path=?
+              AND status IN ('queued', 'running')
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (ip_id, manuscript_path),
+        ).fetchone()
+    return _row_to_dict(row) if row else None
 
 
 def get_job(job_id: str) -> dict[str, Any] | None:
@@ -131,6 +153,7 @@ def list_jobs(
     *,
     status: str | None = None,
     ip_id: str | None = None,
+    book_id: str | None = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     if not _db_path().is_file():
@@ -143,6 +166,9 @@ def list_jobs(
     if ip_id:
         clauses.append("ip_id=?")
         params.append(ip_id)
+    if book_id:
+        clauses.append("book_id=?")
+        params.append(book_id)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(max(1, min(limit, 500)))
     with _connect() as conn:

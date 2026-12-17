@@ -13,6 +13,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / os.getenv("DATA_DIR", "data")
 EXPORT_DIR = BASE_DIR / os.getenv("EXPORT_DIR", "data/exports")
 UPLOAD_DIR = BASE_DIR / os.getenv("UPLOAD_DIR", "data/uploads")
+VOICE_PREVIEW_DIR = DATA_DIR / "voice_previews"
 IP_DIR = BASE_DIR / os.getenv("IP_DIR", "ips")
 SAMPLE_CONTENT_DIR = BASE_DIR / os.getenv("SAMPLE_CONTENT_DIR", "sample-content")
 
@@ -25,13 +26,52 @@ TTS_VOICE_CHOICES: tuple[str, ...] = (
     "zh-CN-YunjianNeural",
 )
 
-# TTS：edge（默认，无 GPU）| cosyvoice（自托管 HTTP）| mock
+# TTS：edge（默认，无 GPU）| qwen（阿里云百炼 Qwen-TTS）| cosyvoice（自托管 HTTP）| mock
 TTS_PROVIDER = (os.getenv("TTS_PROVIDER") or "edge").strip().lower()
 # 主引擎失败时降级（空=不降级）。例：cosyvoice → edge
 TTS_FALLBACK = (os.getenv("TTS_FALLBACK") or "").strip().lower()
 TTS_VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural").strip()
 TTS_RATE = os.getenv("TTS_RATE", "+0%").strip() or "+0%"
 TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz").strip() or "+0Hz"
+
+# 阿里云百炼 Qwen-TTS（qwen3-tts-flash）；DASHSCOPE_API_KEY 为官方惯用名
+QWEN_TTS_API_KEY = (
+    os.getenv("QWEN_TTS_API_KEY") or os.getenv("DASHSCOPE_API_KEY") or ""
+).strip()
+QWEN_TTS_BASE_URL = (
+    os.getenv("QWEN_TTS_BASE_URL") or "https://dashscope.aliyuncs.com/api/v1"
+).strip().rstrip("/")
+QWEN_TTS_MODEL = (os.getenv("QWEN_TTS_MODEL") or "qwen3-tts-flash").strip()
+QWEN_TTS_VOICE = (os.getenv("QWEN_TTS_VOICE") or "Cherry").strip()
+QWEN_TTS_LANGUAGE = (os.getenv("QWEN_TTS_LANGUAGE") or "Chinese").strip()
+QWEN_TTS_TIMEOUT_SEC = float(os.getenv("QWEN_TTS_TIMEOUT_SEC", "60"))
+# 页面可选音色（qwen3-tts-flash 系统音色子集；完整列表见百炼音色文档）
+QWEN_TTS_VOICE_CHOICES: tuple[str, ...] = (
+    "Cherry",
+    "Serena",
+    "Ethan",
+    "Chelsie",
+    "Momo",
+    "Vivian",
+    "Moon",
+    "Maia",
+    "Kai",
+    "Jennifer",
+    "Katerina",
+    "Elias",
+    "Neil",
+    "Seren",
+)
+
+# Qwen 音色设计 / 复刻（voice-enrollment）；音色创建时绑定 target_model，合成必须用同一模型
+QWEN_VOICE_TARGET_MODEL = (
+    os.getenv("QWEN_VOICE_TARGET_MODEL") or "qwen-audio-3.1-tts-flash"
+).strip()
+QWEN_VOICE_PREFIX = (os.getenv("QWEN_VOICE_PREFIX") or "vip").strip()
+QWEN_VOICE_POLL_TIMEOUT_SEC = float(os.getenv("QWEN_VOICE_POLL_TIMEOUT_SEC", "30"))
+QWEN_VOICE_POLL_INTERVAL_SEC = float(
+    os.getenv("QWEN_VOICE_POLL_INTERVAL_SEC", "1")
+)
 
 # CosyVoice 自托管 sidecar（官方 FastAPI；VIP 不内嵌权重）
 COSYVOICE_URL = (os.getenv("COSYVOICE_URL") or "").strip().rstrip("/")
@@ -87,4 +127,5 @@ def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    VOICE_PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
     IP_DIR.mkdir(parents=True, exist_ok=True)

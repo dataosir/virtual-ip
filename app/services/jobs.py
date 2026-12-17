@@ -27,6 +27,7 @@ def enqueue_produce(
     default_rights_kind: str | None = None,
     default_rights_source: str | None = None,
     reading_style: str | None = None,
+    book_id: str | None = None,
 ) -> dict:
     job = job_store.create_job(
         ip_id=ip_id,
@@ -36,6 +37,7 @@ def enqueue_produce(
         default_rights_kind=default_rights_kind,
         default_rights_source=default_rights_source,
         reading_style=reading_style,
+        book_id=book_id,
     )
     _wake.set()
     return job
