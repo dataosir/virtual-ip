@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>virtual-ip</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Noto+Sans+SC:wght@400;500;600&display=optional" rel="stylesheet" />
+  <style>
+    :root {
+      --ink: #1f1f1f;
+      --muted: #5f6368;
+      --line: #e8eaed;
+      --bg: #f0f4f9;
+      --surface: #ffffff;
+      --accent: #0b57d0;
+      --accent-soft: #d3e3fd;
+      --accent-hover: #0842a0;
+      --ok: #137333;
+      --warn: #b3261e;
+      --radius: 1.25rem;
+      --shadow: 0 1px 2px rgba(60, 64, 67, 0.08), 0 2px 8px rgba(60, 64, 67, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--ink);
+      background:
+        radial-gradient(ellipse 90% 55% at 50% -10%, #dce8f8 0%, transparent 55%),
+        var(--bg);
+      font-family: "Noto Sans SC", "PingFang SC", sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 2.75rem 1.25rem 5rem;
+    }
+    .hero {
+      text-align: center;
+      margin-bottom: 1.75rem;
+    }
+    .brand {
+      margin: 0;
+      font-family: Fraunces, "Songti SC", serif;
+      font-size: clamp(1.85rem, 5vw, 2.35rem);
+      font-weight: 560;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+    }
+    .lead {
+      margin: 0.55rem auto 0;
+      max-width: 26rem;
+      color: var(--muted);
+      font-size: 0.98rem;
+    }
+    .conn {
+      margin: 0.65rem 0 0;
+      font-size: 0.8rem;
+      color: var(--muted);
+      opacity: 0.85;
+    }
+    .conn.bad { color: var(--warn); opacity: 1; }
+
+    .composer {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 0.85rem;
+      margin-bottom: 1.25rem;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .compose-text {
+      display: block;
+      width: 100%;
+      min-height: 9.5rem;
+      max-height: 40vh;
+      resize: vertical;
+      border: none;
+      outline: none;
+      background: transparent;
+      font: inherit;
+      font-size: 1.05rem;
+      line-height: 1.6;
+      color: var(--ink);
+      padding: 0.85rem 0.9rem 0.4rem;
+    }
+    .compose-text::placeholder { color: #9aa0a6; }
+    .compose-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem 0.75rem;
+      padding: 0.35rem 0.55rem 0.15rem;
+      border-top: 1px solid var(--line);
+    }
+    .file-chip {
+      margin: 0;
+      font-size: 0.82rem;
+      color: var(--muted);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .drop-mini {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      font-size: 0.85rem;
+      color: var(--accent);
+      cursor: pointer;
+      padding: 0.25rem 0.4rem;
+      border-radius: 0.5rem;
+    }
+    .drop-mini:hover { background: var(--accent-soft); }
+    .drop-mini input { display: none; }
+    .composer.drag {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+      padding: 0 0.25rem 0.15rem;
+    }
+    button.primary {
+      appearance: none;
+      border: none;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 500;
+      font-size: 0.95rem;
+      padding: 0.7rem 1.35rem;
+      border-radius: 999px;
+      background: var(--accent);
+      color: #fff;
+      transition: background 0.15s ease, transform 0.15s ease;
+    }
+    button#btnPreview {
+      font-size: 0.95rem;
+      font-weight: 500;
+      padding: 0.65rem 1.1rem;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+    }
+    button#btnPreview:hover:not(:disabled) {
+      background: var(--accent-soft);
+      border-color: transparent;
+      color: var(--accent);
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.primary:active:not(:disabled) { transform: scale(0.98); }
+    button.primary:disabled { opacity: 0.5; cursor: wait; }
+    button.ghost, button.linkish {
+      appearance: none;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.88rem;
+      color: var(--accent);
+      padding: 0.35rem 0.5rem;
+      border-radius: 0.5rem;
+    }
+    button.ghost:hover, button.linkish:hover { background: var(--accent-soft); }
+    button.ghost:disabled, button.linkish:disabled { opacity: 0.45; cursor: wait; }
+
+    details.more {
+      margin-top: 0.35rem;
+      padding: 0 0.35rem;
+    }
+    details.more summary {
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 0.85rem;
+      list-style: none;
+      user-select: none;
+      padding: 0.35rem 0;
+    }
+    details.more summary::-webkit-details-marker { display: none; }
+    details.more summary::before { content: "› "; display: inline-block; transition: transform 0.15s; }
+    details.more[open] summary::before { transform: rotate(90deg); }
+    .more-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.65rem;
+      padding: 0.35rem 0 0.5rem;
+    }
+    @media (max-width: 520px) {
+      .more-grid { grid-template-columns: 1fr; }
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    label.field.span2 { grid-column: 1 / -1; }
+    select, input[type="text"] {
+      font: inherit;
+      font-size: 0.9rem;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      background: #fff;
+      border-radius: 0.65rem;
+      padding: 0.55rem 0.7rem;
+      width: 100%;
+    }
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.85rem;
+      color: var(--muted);
+      grid-column: 1 / -1;
+    }
+    .status {
+      min-height: 1.1rem;
+      margin: 0.45rem 0.35rem 0;
+      font-size: 0.88rem;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    .status.err { color: var(--warn); }
+
+    .panel {
+      margin-top: 0.25rem;
+    }
+    .panel-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.65rem;
+      padding: 0 0.2rem;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    .panel-head .muted { color: var(--muted); font-size: 0.82rem; }
+
+    .job-list { display: flex; flex-direction: column; gap: 0.55rem; }
+    .job {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      padding: 0.85rem 1rem;
+      box-shadow: 0 1px 2px rgba(60, 64, 67, 0.04);
+    }
+    .job.enter {
+      animation: rise 0.22s ease both;
+    }
+    @keyframes rise {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .job.enter, .player-dock.on { animation: none; }
+    }
+    .job-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .job-name {
+      font-weight: 500;
+      font-size: 0.95rem;
+      word-break: break-all;
+    }
+    .job-meta { color: var(--muted); font-size: 0.78rem; margin-top: 0.15rem; }
+    .badge {
+      flex-shrink: 0;
+      font-size: 0.75rem;
+      font-weight: 500;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      background: #eef0f2;
+      color: var(--muted);
+    }
+    .badge.ok { background: #e6f4ea; color: var(--ok); }
+    .badge.bad { background: #fce8e6; color: var(--warn); }
+    .badge.run { background: var(--accent-soft); color: var(--accent); }
+    .job-err {
+      margin-top: 0.45rem;
+      font-size: 0.82rem;
+      color: var(--warn);
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .job-err a { color: inherit; }
+    .job-ops {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.15rem;
+      margin-top: 0.55rem;
+    }
+    .job-ops a {
+      font-size: 0.88rem;
+      color: var(--accent);
+      text-decoration: none;
+      padding: 0.35rem 0.5rem;
+      border-radius: 0.5rem;
+    }
+    .job-ops a:hover { background: var(--accent-soft); }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+      padding: 1.75rem 1rem;
+    }
+
+    .player-dock {
+      position: sticky;
+      bottom: 1rem;
+      margin-top: 1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 0.85rem 1rem;
+      display: none;
+    }
+    .player-dock.on { display: block; }
+    .player-dock.on.enter { animation: rise 0.2s ease both; }
+    .player-title {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin-bottom: 0.4rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    audio { width: 100%; height: 2.25rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <h1 class="brand">virtual-ip</h1>
+      <p class="lead">输入文稿，先试听音色，再整段合成；也可上传已切好的章节。</p>
+      <p class="conn" id="conn"></p>
+    </header>
+
+    <section class="composer" id="composer" aria-label="合成文稿">
+      <textarea
+        id="composeText"
+        class="compose-text"
+        rows="6"
+        maxlength="50000"
+        placeholder="在这里输入或粘贴要朗读的文字…"
+        aria-label="口播正文"
+      ></textarea>
+      <div class="compose-foot">
+        <label class="drop-mini" id="drop" for="files" title="上传 .md / .txt">
+          上传文件
+          <input type="file" id="files" accept=".md,.txt,.markdown,text/plain,text/markdown" multiple />
+        </label>
+        <span class="file-chip" id="fileChip" hidden></span>
+        <button type="button" class="ghost" id="btnClear" hidden>清除</button>
+      </div>
+      <div class="actions">
+        <button type="button" class="ghost" id="btnPreview">试听</button>
+        <button type="button" class="primary" id="btnUpload">开始合成</button>
+      </div>
+      <details class="more" id="more">
+        <summary>更多选项</summary>
+        <div class="more-grid">
+          <label class="field">IP
+            <select id="ipId"></select>
+          </label>
+          <label class="field">朗读风格
+            <select id="readingStyle"></select>
+          </label>
+          <label class="field">音色
+            <select id="voiceId"></select>
+          </label>
+          <label class="field">默认权利
+            <select id="rightsKind">
+              <option value="original">自有 original</option>
+              <option value="public_domain">公版 public_domain</option>
+              <option value="licensed">已授权 licensed</option>
+            </select>
+          </label>
+          <label class="field span2">权利来源
+            <input type="text" id="rightsSource" placeholder="如：自撰（可留空）" />
+          </label>
+          <label class="check">
+            <input type="checkbox" id="force" />
+            已有音频也强制重做
+          </label>
+        </div>
+      </details>
+      <p class="status" id="uploadStatus" role="status"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="tasks-title">
+      <div class="panel-head">
+        <h2 id="tasks-title">最近任务</h2>
+        <span class="muted" id="jobHint"></span>
+      </div>
+      <div id="jobBox" class="empty">还没有任务</div>
+    </section>
+
+    <div class="player-dock" id="playerDock">
+      <div class="player-title" id="playerTitle"></div>
+      <audio id="player" controls></audio>
+    </div>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let pollTimer = null;
+    let jobsFingerprint = "";
+    let knownJobIds = new Set();
+    let refreshInFlight = null;
+    let playerShown = false;
+
+    function setStatus(msg, err) {
+      const el = $("uploadStatus");
+      el.textContent = msg || "";
+      el.classList.toggle("err", !!err);
+    }
+
+    function setConn(text, bad) {
+      const el = $("conn");
+      el.textContent = text || "";
+      el.classList.toggle("bad", !!bad);
+    }
+
+    const STATUS_LABEL = {
+      queued: "排队中",
+      running: "合成中",
+      succeeded: "完成",
+      failed: "失败",
+    };
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
+      if (!res.ok) {
+        const detail = data && data.detail != null ? data.detail : res.statusText;
+        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      }
+      return data;
+    }
+
+    function fileBase(path) {
+      if (!path) return "—";
+      const parts = String(path).split(/[/\\]/);
+      return parts[parts.length - 1] || path;
+    }
+
+    function shortError(err) {
+      const s = String(err || "").trim();
+      if (!s) return "";
+      const cut = s.split(/说明:|See https/)[0].trim();
+      return cut.length > 160 ? cut.slice(0, 160) + "…" : cut;
+    }
+
+    function elapsedLabel(iso) {
+      if (!iso) return "";
+      const t = Date.parse(iso);
+      if (!Number.isFinite(t)) return "";
+      const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      return s ? `${m}分${s}秒` : `${m}分钟`;
+    }
+
+    function jobsKey(jobs) {
+      return jobs
+        .map((j) => [j.job_id, j.status, j.error || "", j.episode_id || ""].join(":"))
+        .join("|");
+    }
+
+    function hasActive(jobs) {
+      return jobs.some((j) => j.status === "queued" || j.status === "running");
+    }
+
+    function syncFileChip() {
+      const files = $("files").files;
+      const chip = $("fileChip");
+      const clear = $("btnClear");
+      const hasFiles = !!(files && files.length);
+      const hasText = !!($("composeText").value || "").trim();
+      if (!hasFiles) {
+        chip.hidden = true;
+        chip.textContent = "";
+      } else {
+        const names = [...files].map((f) => f.name);
+        chip.hidden = false;
+        chip.textContent = names.length === 1
+          ? names[0]
+          : `已选 ${names.length} 个：${names.slice(0, 2).join("、")}${names.length > 2 ? "…" : ""}`;
+      }
+      clear.hidden = !(hasFiles || hasText);
+    }
+
+    function composePayload() {
+      const voice = $("voiceId").value;
+      return {
+        ip_id: $("ipId").value,
+        text: ($("composeText").value || "").trim(),
+        voice_id: voice || null,
+        reading_style: $("readingStyle").value || "gentle_girl",
+        default_rights_kind: $("rightsKind").value,
+        default_rights_source: $("rightsSource").value || "工厂页口述",
+      };
+    }
+
+    async function boot() {
+      try {
+        const health = await api("/api/health");
+        const bits = [`v${health.version}`];
+        const active = (health.tts && health.tts.active) || health.tts_provider || "";
+        if (active === "cosyvoice") bits.push("CosyVoice（本机不推荐）");
+        else if (active) bits.push(active);
+        setConn(bits.join(" · "), false);
+
+        const ips = await api("/api/ips");
+        const ipSel = $("ipId");
+        ipSel.replaceChildren();
+        (ips.ips || []).forEach((id) => ipSel.appendChild(new Option(id, id)));
+        if ([...ipSel.options].some((o) => o.value === "demo-reader")) {
+          ipSel.value = "demo-reader";
+        }
+
+        const voiceSel = $("voiceId");
+        voiceSel.replaceChildren();
+        voiceSel.replaceChildren();
+        voiceSel.appendChild(new Option("跟随 IP 默认（女声晓晓）", ""));
+        const voices = health.voices && health.voices.length
+          ? health.voices
+          : ["zh-CN-XiaoxiaoNeural"];
+        voices.forEach((v) => voiceSel.appendChild(new Option(v, v)));
+        // 默认空=IP；若用户曾选男声，页面刷新回到女声默认
+        voiceSel.value = "";
+
+        const styleSel = $("readingStyle");
+        styleSel.replaceChildren();
+        const presets = health.reading_presets && health.reading_presets.length
+          ? health.reading_presets
+          : [{ id: "gentle_girl", label: "甜柔女声" }];
+        presets.forEach((p) => {
+          const label = (p.label || p.id || "").replace(/（.*?）/g, "").trim() || p.id;
+          styleSel.appendChild(new Option(label, p.id));
+        });
+        if ([...styleSel.options].some((o) => o.value === "gentle_girl")) {
+          styleSel.value = "gentle_girl";
+        } else if ([...styleSel.options].some((o) => o.value === "warm_friend")) {
+          styleSel.value = "warm_friend";
+        }
+      } catch (e) {
+        setConn(String(e.message || e), true);
+      }
+      await refreshJobs();
+    }
+
+    function stopPoll() {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+
+    function ensurePoll() {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => refreshJobs({ quiet: true }), 2500);
+    }
+
+    function renderJobs(jobs) {
+      const hint = jobs.length ? `${jobs.length} 条` : "";
+      if ($("jobHint").textContent !== hint) $("jobHint").textContent = hint;
+
+      if (!jobs.length) {
+        knownJobIds = new Set();
+        const box = $("jobBox");
+        if (box.className !== "empty" || box.textContent !== "还没有任务") {
+          box.className = "empty";
+          box.textContent = "还没有任务";
+        }
+        return;
+      }
+
+      const list = document.createElement("div");
+      list.className = "job-list";
+      const nextIds = new Set();
+      jobs.forEach((j) => {
+        nextIds.add(j.job_id);
+        const isNew = !knownJobIds.has(j.job_id);
+        const card = document.createElement("article");
+        card.className = isNew ? "job enter" : "job";
+        card.dataset.jobId = j.job_id;
+        const st = STATUS_LABEL[j.status] || j.status;
+        const badgeClass =
+          j.status === "succeeded" ? "ok"
+            : j.status === "failed" ? "bad"
+            : j.status === "running" ? "run" : "";
+        const name = fileBase(j.manuscript_path);
+        const top = document.createElement("div");
+        top.className = "job-top";
+        top.innerHTML =
+          `<div><div class="job-name"></div><div class="job-meta"></div></div>` +
+          `<span class="badge ${badgeClass}"></span>`;
+        top.querySelector(".job-name").textContent = name;
+        let meta = j.episode_id || j.job_id.slice(0, 8);
+        if (j.status === "running" || j.status === "queued") {
+          const elapsed = elapsedLabel(j.started_at || j.created_at);
+          if (elapsed) meta += ` · 已用 ${elapsed}`;
+        }
+        top.querySelector(".job-meta").textContent = meta;
+        top.querySelector(".badge").textContent = st;
+        card.appendChild(top);
+        if (j.error) {
+          const err = document.createElement("div");
+          err.className = "job-err";
+          err.textContent = shortError(j.error);
+          card.appendChild(err);
+        }
+        const ops = document.createElement("div");
+        ops.className = "job-ops";
+        if (j.status === "succeeded" && j.episode_id) {
+          const listen = document.createElement("button");
+          listen.type = "button";
+          listen.className = "linkish";
+          listen.textContent = "试听";
+          listen.onclick = () => playEpisode(j.ip_id, j.episode_id, j.title || name);
+          const dl = document.createElement("a");
+          dl.href = `/api/episodes/${j.ip_id}/${j.episode_id}/audio?download=1`;
+          dl.textContent = "下载";
+          const zip = document.createElement("a");
+          zip.href = `/api/episodes/${j.ip_id}/${j.episode_id}/export.zip`;
+          zip.textContent = "打包";
+          ops.append(listen, dl, zip);
+          card.appendChild(ops);
+        } else if (j.status === "failed") {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "linkish";
+          retry.textContent = "重试";
+          retry.onclick = () => retryJob(j);
+          ops.append(retry);
+          card.appendChild(ops);
+        }
+        list.appendChild(card);
+      });
+      knownJobIds = nextIds;
+      $("jobBox").className = "";
+      $("jobBox").replaceChildren(list);
+    }
+
+    async function refreshJobs(opts = {}) {
+      if (refreshInFlight) return refreshInFlight;
+      refreshInFlight = (async () => {
+        try {
+          const ip = $("ipId").value;
+          const q = ip ? `?ip_id=${encodeURIComponent(ip)}&limit=40` : "?limit=40";
+          const data = await api("/api/jobs" + q);
+          const jobs = data.jobs || [];
+          const fp = jobsKey(jobs);
+          if (fp !== jobsFingerprint) {
+            jobsFingerprint = fp;
+            renderJobs(jobs);
+          } else if (hasActive(jobs)) {
+            // 状态未变时只刷新「已用时」，避免整表重绘闪烁
+            document.querySelectorAll(".job[data-job-id]").forEach((card) => {
+              const j = jobs.find((x) => x.job_id === card.dataset.jobId);
+              if (!j || (j.status !== "running" && j.status !== "queued")) return;
+              const meta = card.querySelector(".job-meta");
+              if (!meta) return;
+              const base = j.episode_id || j.job_id.slice(0, 8);
+              const elapsed = elapsedLabel(j.started_at || j.created_at);
+              const next = elapsed ? `${base} · 已用 ${elapsed}` : base;
+              if (meta.textContent !== next) meta.textContent = next;
+            });
+          }
+          if (hasActive(jobs)) ensurePoll();
+          else stopPoll();
+        } catch (e) {
+          if (!opts.quiet) setStatus(String(e.message || e), true);
+        } finally {
+          refreshInFlight = null;
+        }
+      })();
+      return refreshInFlight;
+    }
+
+    let previewObjectUrl = null;
+
+    function showPlayer(title, src, { blobUrl = false } = {}) {
+      const dock = $("playerDock");
+      if (!playerShown) {
+        dock.classList.add("enter");
+        playerShown = true;
+      } else {
+        dock.classList.remove("enter");
+      }
+      dock.classList.add("on");
+      $("playerTitle").textContent = title || "";
+      const player = $("player");
+      if (previewObjectUrl && previewObjectUrl !== src) {
+        URL.revokeObjectURL(previewObjectUrl);
+        previewObjectUrl = null;
+      }
+      if (blobUrl) previewObjectUrl = src;
+      player.src = src;
+      player.play().catch(() => {});
+    }
+
+    function playEpisode(ip, ep, title) {
+      showPlayer(title || ep, `/api/episodes/${ip}/${ep}/audio?t=${Date.now()}`);
+    }
+
+    async function playPreviewBlob(blob) {
+      showPlayer("试听片段（约前几句）", URL.createObjectURL(blob), { blobUrl: true });
+    }
+
+    async function retryJob(j) {
+      try {
+        const voice = $("voiceId").value;
+        await api("/api/jobs/produce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip_id: j.ip_id,
+            manuscript_path: j.manuscript_path,
+            voice_id: voice || null,
+            reading_style: $("readingStyle").value || null,
+            tts_provider: null,
+            default_rights_kind: $("rightsKind").value,
+            default_rights_source: $("rightsSource").value || null,
+          }),
+        });
+        setStatus("已重新入队");
+        jobsFingerprint = "";
+        await refreshJobs();
+        ensurePoll();
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      }
+    }
+
+    const composer = $("composer");
+
+    ["dragenter", "dragover"].forEach((ev) => {
+      composer.addEventListener(ev, (e) => {
+        if (![...e.dataTransfer.types].includes("Files")) return;
+        e.preventDefault();
+        composer.classList.add("drag");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      composer.addEventListener(ev, (e) => {
+        e.preventDefault();
+        if (ev === "dragleave" && composer.contains(e.relatedTarget)) return;
+        composer.classList.remove("drag");
+      });
+    });
+    composer.addEventListener("drop", (e) => {
+      const dt = e.dataTransfer;
+      if (!dt || !dt.files || !dt.files.length) return;
+      const input = $("files");
+      const transfer = new DataTransfer();
+      [...dt.files].forEach((f) => {
+        if (/\.(md|txt|markdown)$/i.test(f.name) || f.type.startsWith("text/")) {
+          transfer.items.add(f);
+        }
+      });
+      if (!transfer.files.length) {
+        setStatus("请拖入 .md / .txt 文稿", true);
+        return;
+      }
+      input.files = transfer.files;
+      syncFileChip();
+      setStatus("");
+    });
+
+    $("files").addEventListener("change", () => {
+      syncFileChip();
+      setStatus("");
+    });
+    $("composeText").addEventListener("input", () => syncFileChip());
+
+    $("btnClear").onclick = () => {
+      $("files").value = "";
+      $("composeText").value = "";
+      syncFileChip();
+      setStatus("");
+    };
+
+    $("btnPreview").onclick = async () => {
+      const text = ($("composeText").value || "").trim();
+      if (!text) {
+        setStatus("先输入要试听的文字", true);
+        $("composeText").focus();
+        return;
+      }
+      $("btnPreview").disabled = true;
+      $("btnUpload").disabled = true;
+      setStatus("正在生成试听…");
+      try {
+        const payload = composePayload();
+        const res = await fetch("/api/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip_id: payload.ip_id,
+            text: payload.text,
+            voice_id: payload.voice_id,
+            reading_style: payload.reading_style,
+          }),
+        });
+        if (!res.ok) {
+          let detail = res.statusText;
+          try {
+            const err = await res.json();
+            detail = typeof err.detail === "string" ? err.detail : JSON.stringify(err.detail || err);
+          } catch { /* ignore */ }
+          throw new Error(detail);
+        }
+        const blob = await res.blob();
+        await playPreviewBlob(blob);
+        setStatus("试听已开始；满意再点「开始合成」");
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      } finally {
+        $("btnPreview").disabled = false;
+        $("btnUpload").disabled = false;
+      }
+    };
+
+    $("btnUpload").onclick = async () => {
+      const text = ($("composeText").value || "").trim();
+      const files = $("files").files;
+      if (!text && (!files || !files.length)) {
+        setStatus("先输入文字，或上传文稿", true);
+        $("composeText").focus();
+        return;
+      }
+
+      $("btnUpload").disabled = true;
+      $("btnPreview").disabled = true;
+      try {
+        if (text) {
+          setStatus("正在入队…");
+          const data = await api("/api/compose", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(composePayload()),
+          });
+          setStatus(data.message || "已入队");
+          $("composeText").value = "";
+        } else {
+          setStatus("正在上传…");
+          const fd = new FormData();
+          fd.append("ip_id", $("ipId").value);
+          const voice = $("voiceId").value;
+          if (voice) fd.append("voice_id", voice);
+          fd.append("reading_style", $("readingStyle").value || "gentle_girl");
+          fd.append("default_rights_kind", $("rightsKind").value);
+          fd.append("default_rights_source", $("rightsSource").value || "工厂页上传默认");
+          fd.append("enqueue", "true");
+          fd.append("force", $("force").checked ? "true" : "false");
+          for (const f of files) fd.append("files", f);
+          const res = await fetch("/api/uploads", { method: "POST", body: fd });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(
+              typeof data.detail === "string"
+                ? data.detail
+                : JSON.stringify(data.detail || res.statusText)
+            );
+          }
+          setStatus(data.message || "已入队");
+          $("files").value = "";
+        }
+        syncFileChip();
+        jobsFingerprint = "";
+        await refreshJobs();
+        ensurePoll();
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      } finally {
+        $("btnUpload").disabled = false;
+        $("btnPreview").disabled = false;
+      }
+    };
+
+    $("ipId").addEventListener("change", () => {
+      jobsFingerprint = "";
+      knownJobIds = new Set();
+      stopPoll();
+      refreshJobs();
+    });
+    boot();
+  </script>
+</body>
+</html>

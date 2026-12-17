@@ -5,10 +5,17 @@ __pycache__/
 .env
 data/exports/**
 !data/exports/.gitkeep
+data/uploads/**
+!data/uploads/.gitkeep
 data/*.db
+data/*.db-shm
+data/*.db-wal
 .DS_Store
 *.egg-info/
 dist/
 build/
 .coverage
 htmlcov/
+# CosyVoice 参考干声（本地生成/录制；勿提交他人声纹）
+assets/voices/*.wav
+!assets/voices/.gitkeep

@@ -24,6 +24,10 @@ def load_ip(ip_id: str, ip_dir: Path | None = None) -> IpProfile:
     if voice_scheme == "clone_other":
         raise ValueError("clone_other 默认禁用（合规预 Kill）；请改用 synthetic_original 或 clone_self")
 
+    prosody_raw = raw.get("prosody") or {}
+    if not isinstance(prosody_raw, dict):
+        prosody_raw = {}
+
     return IpProfile(
         id=str(raw.get("id") or ip_id),
         display_name=str(raw.get("display_name") or ip_id),
@@ -33,6 +37,9 @@ def load_ip(ip_id: str, ip_dir: Path | None = None) -> IpProfile:
         taboos=list(raw.get("taboos") or []),
         visual_anchor=str(raw.get("visual_anchor") or ""),
         disclosure_line=str(raw.get("disclosure_line") or ""),
+        prosody=dict(prosody_raw),
+        voice_ref=str(raw.get("voice_ref") or "").strip(),
+        tts_instruct=str(raw.get("tts_instruct") or "").strip(),
     )
 
 

@@ -1,69 +1,69 @@
 # virtual-ip
 
-原创虚拟 IP 内容管线（**读书优先** → 导出网易云播客上传包）。
+把**合规文稿**变成一集**虚拟人朗读音频**，并生成网易云播客上传清单。
 
-- 产品决策见 `indie-build-log` Idea 12  
-- 代码分层参考 `enterprise-kb-py`（config / models / services / store / API），范围刻意做小
+> **3 分钟上手（业务向）** → [docs/guides/GETTING_STARTED.md](docs/guides/GETTING_STARTED.md)
 
-## 能做什么（v0.1）
+---
 
-1. 加载 IP 圣经（`ips/*.yaml`）  
-2. 校验文稿权利（`original` / `public_domain` / `licensed`；拦截 `unauthorized`）  
-3. 自动加 AI 显式口播标识  
-4. TTS（默认 [edge-tts](https://github.com/rany2/edge-tts)，无需 Key）  
-5. 导出 `data/exports/<ip>/<episode>/`：音频 + `meta.json` + `netease-upload.md`
+## 现在功能入口是什么
 
-**不会**自动登录网易云；上传仍按清单手工完成。
+| 入口 | 怎么开 | 干什么 |
+|------|--------|--------|
+| **工厂页** | `make dev` → [http://127.0.0.1:8091/](http://127.0.0.1:8091/) | 上传文稿、任务、试听/下载（按文件名） |
+| **命令行** | `make first` / `make guide` | 最快产出；不带参数打印指南 |
+| **接口文档** | [http://127.0.0.1:8091/docs](http://127.0.0.1:8091/docs) | API 调试 |
+| **KB 试听台** | enterprise-kb `VIP_ENABLED=true` → `/vip-studio.html` | 选集试听、勾清单、受控产出 |
+| **导出目录** | `data/exports/<IP>/<集号>/` | 音频文件 + `netease-upload.md` |
 
-## 快速开始
+没有复杂后台菜单；主路径就是：**产出 → 试听 → 按清单手工上传网易云**。
+
+---
+
+## 如何产出第一条音频
 
 ```bash
 cd /Users/renwentao/Downloads/code/virtual-ip
-make install
-make test
-make produce          # 产出样例第 1 集
-# 打开 data/exports/demo-reader/ep01/netease-upload.md
+make install    # 仅第一次
+make first      # 样例：砚书「雨停之后」
 ```
 
-API（可选）：
+成功后：
+
+1. **听**：打开 `data/exports/demo-reader/ep01/episode.mp3`  
+   或再执行 `make dev`，浏览器打开首页点「试听」  
+2. **传**：打开同目录 `netease-upload.md`，按清单在网易云上传  
+
+等价命令：`make produce`，或网页上的「一键产出样例音频」。
+
+无网络时只验证流程：
 
 ```bash
-make dev
-# http://127.0.0.1:8091/api/health
-# POST /api/produce  {"ip_id":"demo-reader","manuscript_path":"sample-content/ep01-gongban-duanwen.md"}
+.venv/bin/python -m app.cli first --tts mock
 ```
 
-CLI：
+---
+
+## 自己写一集（仍用演示 IP）
+
+1. 复制 `sample-content/ep01-gongban-duanwen.md`  
+2. 改标题与正文；`rights.kind` 只能是 `original` / `public_domain` / `licensed`  
+3. 产出：
 
 ```bash
 .venv/bin/python -m app.cli produce \
   --ip demo-reader \
-  --manuscript sample-content/ep01-gongban-duanwen.md
+  --manuscript sample-content/你的文稿.md
 ```
 
-无网络时用 mock TTS：
+可选停顿：`{{pause:600}}`（需本机 `ffmpeg` 才有精确静音）。
 
-```bash
-.venv/bin/python -m app.cli produce --ip demo-reader \
-  --manuscript sample-content/ep01-gongban-duanwen.md --tts mock
-```
-
-## 文稿约定
-
-Markdown 需 front matter：
-
-```yaml
 ---
-episode_id: ep01
-title: 标题
-category_hint: 美文读物   # 或 有声书
-rights:
-  kind: original          # original | public_domain | licensed
-  source: 说明来源
----
-正文……
-```
 
-## 架构
+## 还会 / 不会做什么
 
-见 [docs/tech/ARCHITECTURE.md](docs/tech/ARCHITECTURE.md)。
+**会**：权利校验、AI 口播标识、TTS、停顿切段、状态追踪、MCP 只读、导出上传清单。  
+
+**不会**：自动登录网易云；克隆明星声线；未授权网文朗读。
+
+技术文档入口：[docs/README.md](docs/README.md)

@@ -1,35 +1,218 @@
 from __future__ import annotations
 
+import io
 import logging
+import re
+import shutil
+import zipfile
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 
 from app import __version__
-from app.config import BASE_DIR, TTS_PROVIDER, ensure_dirs
-from app.models.schemas import HealthResponse, ProduceRequest, ProduceResponse
+from app.config import (
+    BASE_DIR,
+    TTS_BREATH_ENABLED,
+    TTS_PROVIDER,
+    TTS_VOICE_CHOICES,
+    UPLOAD_DIR,
+    ensure_dirs,
+)
+from app.models.domain import EPISODE_STATUSES, EpisodeStatus
+from app.models.schemas import (
+    ComposeRequest,
+    ComposeResponse,
+    EpisodeDetail,
+    EpisodeListResponse,
+    EpisodeSummary,
+    HealthResponse,
+    JobCounts,
+    JobListResponse,
+    JobStatusResponse,
+    PreviewRequest,
+    ProduceBatchRequest,
+    ProduceBatchResponse,
+    ProduceJobAccepted,
+    ProduceRequest,
+    ProduceResponse,
+    RightsCheckRequest,
+    RightsCheckResponse,
+    StatusCatalogResponse,
+    StatusUpdateRequest,
+    StatusUpdateResponse,
+    UploadResponse,
+)
+from app.services.batch import enqueue_batch
+from app.services.expressiveness import list_presets
 from app.services.ip_loader import list_ips
+from app.services.jobs import enqueue_produce, start_worker, stop_worker
+from app.services.manuscript_loader import load_manuscript
 from app.services.pipeline import PipelineError, produce_episode
-from app.store.episode_store import list_episodes
+from app.services.preview import clip_for_preview, preview_temp_mp3
+from app.services.rights_check import check_rights
+from app.services.tts_providers import list_provider_names, provider_status
+from app.services.status import ALLOWED_TRANSITIONS, StatusError
+from app.services.welcome import GUIDE_TEXT
+from app.store import job_store
+from app.store.episode_store import get_episode, list_episodes, update_status
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+_SAFE_NAME = re.compile(r"^[\w.\-\u4e00-\u9fff]+$", re.UNICODE)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    ensure_dirs()
+    start_worker()
+    try:
+        yield
+    finally:
+        stop_worker()
+
 
 app = FastAPI(
     title="virtual-ip",
     description="原创虚拟 IP 内容管线（读书优先 → 网易云导出包）",
     version=__version__,
+    lifespan=lifespan,
 )
 
 
-@app.on_event("startup")
-def _startup() -> None:
-    ensure_dirs()
+def _resolve_path(raw: str) -> Path:
+    path = Path(raw)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return path
+
+
+def _episode_summary(row: dict) -> EpisodeSummary:
+    return EpisodeSummary(
+        ip_id=row["ip_id"],
+        episode_id=row["episode_id"],
+        title=row["title"],
+        export_dir=row["export_dir"],
+        audio_path=row.get("audio_path") or "",
+        rights_kind=row["rights_kind"],
+        status=row.get("status") or "produced",
+        platform_url=row.get("platform_url") or "",
+        created_at=row["created_at"],
+        updated_at=row.get("updated_at") or row["created_at"],
+    )
+
+
+def _episode_detail(row: dict) -> EpisodeDetail:
+    base = _episode_summary(row)
+    return EpisodeDetail(
+        **base.model_dump(),
+        meta_path=row.get("meta_path") or "",
+        upload_guide_path=row.get("upload_guide_path") or "",
+        voice_id=row.get("voice_id") or "",
+        disclosure=row.get("disclosure") or "",
+    )
+
+
+def _job_response(row: dict) -> JobStatusResponse:
+    return JobStatusResponse(
+        job_id=row["id"],
+        ip_id=row["ip_id"],
+        manuscript_path=row["manuscript_path"],
+        tts_provider=row.get("tts_provider") or "",
+        voice_id=row.get("voice_id") or "",
+        reading_style=row.get("reading_style") or "",
+        status=row["status"],
+        error=row.get("error") or "",
+        episode_id=row.get("episode_id") or "",
+        title=row.get("title") or "",
+        audio_path=row.get("audio_path") or "",
+        export_dir=row.get("export_dir") or "",
+        upload_guide_path=row.get("upload_guide_path") or "",
+        created_at=row.get("created_at") or "",
+        updated_at=row.get("updated_at") or "",
+        started_at=row.get("started_at") or "",
+        finished_at=row.get("finished_at") or "",
+    )
+
+
+def _safe_upload_name(name: str) -> str:
+    base = Path(name).name
+    if not base or base in {".", ".."} or not _SAFE_NAME.match(base):
+        raise HTTPException(status_code=400, detail=f"非法文件名: {name}")
+    if Path(base).suffix.lower() not in {".md", ".txt", ".markdown"}:
+        raise HTTPException(status_code=400, detail="仅支持 .md / .txt")
+    return base
+
+
+_COMPOSE_MAX_CHARS = 50_000
+
+
+def _compose_title(text: str, title: str | None) -> str:
+    if title and title.strip():
+        return title.strip()[:80]
+    for line in text.splitlines():
+        s = line.strip().lstrip("#").strip()
+        if s:
+            return s[:40]
+    return "口述"
+
+
+def _compose_filename(title: str) -> str:
+    cleaned = re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", title, flags=re.UNICODE).strip("-")
+    if not cleaned:
+        cleaned = "口述"
+    stamp = datetime.now(timezone.utc).strftime("%m%d-%H%M%S")
+    name = f"{cleaned[:40]}-{stamp}.md"
+    return _safe_upload_name(name)
+
+
+def _yaml_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _write_compose_manuscript(
+    *,
+    dest: Path,
+    title: str,
+    body: str,
+    rights_kind: str,
+    rights_source: str,
+) -> None:
+    kind = (rights_kind or "original").strip().lower() or "original"
+    source = (rights_source or "工厂页口述").strip() or "工厂页口述"
+    episode_id = dest.stem
+    content = (
+        "---\n"
+        f"episode_id: {_yaml_quote(episode_id)}\n"
+        f"title: {_yaml_quote(title)}\n"
+        "rights:\n"
+        f"  kind: {kind}\n"
+        f"  source: {_yaml_quote(source)}\n"
+        "---\n\n"
+        f"{body.rstrip()}\n"
+    )
+    dest.write_text(content, encoding="utf-8")
 
 
 @app.get("/api/health", response_model=HealthResponse)
 def health() -> HealthResponse:
+    counts = job_store.count_by_status()
     return HealthResponse(
-        status="ok", version=__version__, tts_provider=TTS_PROVIDER
+        status="ok",
+        version=__version__,
+        tts_provider=TTS_PROVIDER,
+        jobs=JobCounts(**counts),
+        ffmpeg_available=bool(shutil.which("ffmpeg")),
+        breath_enabled=bool(TTS_BREATH_ENABLED and shutil.which("ffmpeg")),
+        voices=list(TTS_VOICE_CHOICES),
+        reading_presets=list_presets(),
+        tts_providers=list_provider_names(),
+        tts=provider_status(),
     )
 
 
@@ -38,18 +221,158 @@ def ips() -> dict:
     return {"ips": list_ips()}
 
 
-@app.get("/api/episodes")
-def episodes() -> dict:
-    return {"episodes": list_episodes()}
+@app.get("/api/statuses", response_model=StatusCatalogResponse)
+def statuses() -> StatusCatalogResponse:
+    return StatusCatalogResponse(
+        statuses=list(EPISODE_STATUSES),
+        transitions={k: sorted(v) for k, v in ALLOWED_TRANSITIONS.items()},
+    )
+
+
+@app.get("/api/episodes", response_model=EpisodeListResponse)
+def episodes(
+    ip_id: str | None = Query(default=None),
+    status: EpisodeStatus | None = Query(default=None),
+) -> EpisodeListResponse:
+    rows = list_episodes(ip_id=ip_id, status=status)
+    return EpisodeListResponse(episodes=[_episode_summary(r) for r in rows])
+
+
+@app.get("/api/episodes/{ip_id}/{episode_id}", response_model=EpisodeDetail)
+def episode_detail(ip_id: str, episode_id: str) -> EpisodeDetail:
+    row = get_episode(ip_id, episode_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未找到节目 {ip_id}/{episode_id}")
+    return _episode_detail(row)
+
+
+@app.get("/api/episodes/{ip_id}/{episode_id}/audio")
+def episode_audio(
+    ip_id: str,
+    episode_id: str,
+    download: bool = Query(default=False),
+) -> FileResponse:
+    row = get_episode(ip_id, episode_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未找到节目 {ip_id}/{episode_id}")
+    audio = Path(row["audio_path"])
+    if not audio.is_file():
+        raise HTTPException(status_code=404, detail=f"音频不存在: {audio}")
+    suffix = audio.suffix.lower()
+    media = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+    }.get(suffix, "application/octet-stream")
+    return FileResponse(
+        audio,
+        media_type=media,
+        filename=audio.name,
+        content_disposition_type="attachment" if download else "inline",
+    )
+
+
+@app.get("/api/episodes/{ip_id}/{episode_id}/export.zip")
+def episode_export_zip(ip_id: str, episode_id: str) -> StreamingResponse:
+    row = get_episode(ip_id, episode_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未找到节目 {ip_id}/{episode_id}")
+    export_dir = Path(row["export_dir"])
+    if not export_dir.is_dir():
+        raise HTTPException(status_code=404, detail="导出目录不存在")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(export_dir.iterdir()):
+            if path.is_file():
+                zf.write(path, arcname=path.name)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{ip_id}-{episode_id}.zip"'
+        },
+    )
+
+
+@app.get("/api/episodes/{ip_id}/{episode_id}/upload-guide")
+def episode_upload_guide(ip_id: str, episode_id: str) -> FileResponse:
+    row = get_episode(ip_id, episode_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未找到节目 {ip_id}/{episode_id}")
+    guide = Path(row.get("upload_guide_path") or "")
+    if not guide.is_file():
+        export_dir = Path(row["export_dir"])
+        for name in ("upload-guide.md", "netease-upload.md"):
+            fallback = export_dir / name
+            if fallback.is_file():
+                guide = fallback
+                break
+    if not guide.is_file():
+        raise HTTPException(status_code=404, detail="上传清单不存在")
+    return FileResponse(guide, media_type="text/markdown; charset=utf-8", filename=guide.name)
+
+
+@app.patch(
+    "/api/episodes/{ip_id}/{episode_id}/status",
+    response_model=StatusUpdateResponse,
+)
+def episode_status(
+    ip_id: str, episode_id: str, req: StatusUpdateRequest
+) -> StatusUpdateResponse:
+    try:
+        row = update_status(
+            ip_id,
+            episode_id,
+            req.status,
+            platform_url=req.platform_url,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StatusError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return StatusUpdateResponse(
+        ok=True,
+        episode=_episode_detail(row),
+        message=f"状态已更新为 {row['status']}",
+    )
+
+
+@app.post("/api/rights/check", response_model=RightsCheckResponse)
+def rights_check(req: RightsCheckRequest) -> RightsCheckResponse:
+    path = _resolve_path(req.manuscript_path)
+    try:
+        manuscript = load_manuscript(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    verdict = check_rights(manuscript)
+    return RightsCheckResponse(
+        ok=verdict.ok,
+        reason=verdict.reason,
+        episode_id=manuscript.episode_id,
+        title=manuscript.title,
+        rights_kind=manuscript.rights.kind,
+        source=manuscript.rights.source,
+    )
 
 
 @app.post("/api/produce", response_model=ProduceResponse)
 def produce(req: ProduceRequest) -> ProduceResponse:
-    path = Path(req.manuscript_path)
-    if not path.is_absolute():
-        path = BASE_DIR / path
+    path = _resolve_path(req.manuscript_path)
     try:
-        package = produce_episode(ip_id=req.ip_id, manuscript_path=path)
+        package = produce_episode(
+            ip_id=req.ip_id,
+            manuscript_path=path,
+            tts_provider=req.tts_provider,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            default_rights_kind=req.default_rights_kind,
+            default_rights_source=req.default_rights_source,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PipelineError as exc:
@@ -67,5 +390,216 @@ def produce(req: ProduceRequest) -> ProduceResponse:
         upload_guide_path=str(package.upload_guide_path),
         disclosure=package.disclosure,
         rights_kind=package.rights_kind,
+        status="produced",
         message="导出包已生成，按 netease-upload.md 手工上传网易云播客",
     )
+
+
+@app.post("/api/uploads", response_model=UploadResponse)
+async def upload_manuscripts(
+    ip_id: str = Form(...),
+    files: list[UploadFile] = File(...),
+    default_rights_kind: str | None = Form(default=None),
+    default_rights_source: str | None = Form(default=None),
+    enqueue: bool = Form(default=True),
+    tts_provider: str | None = Form(default=None),
+    voice_id: str | None = Form(default=None),
+    reading_style: str | None = Form(default=None),
+    force: bool = Form(default=False),
+) -> UploadResponse:
+    """上传已切好的文稿；可选立刻入队产出。"""
+    if ip_id not in list_ips():
+        raise HTTPException(status_code=400, detail=f"未知 IP: {ip_id}")
+    dest_dir = UPLOAD_DIR / ip_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[dict] = []
+    paths: list[Path] = []
+    for f in files:
+        name = _safe_upload_name(f.filename or "untitled.md")
+        target = dest_dir / name
+        data = await f.read()
+        if not data:
+            raise HTTPException(status_code=400, detail=f"空文件: {name}")
+        target.write_bytes(data)
+        paths.append(target)
+        saved.append({"filename": name, "path": str(target)})
+
+    message = f"已保存 {len(saved)} 个文件"
+    if enqueue and paths:
+        batch = enqueue_batch(
+            ip_id=ip_id,
+            manuscript_paths=paths,
+            tts_provider=tts_provider,
+            voice_id=voice_id,
+            reading_style=reading_style,
+            force=force,
+            default_rights_kind=default_rights_kind,
+            default_rights_source=default_rights_source,
+        )
+        message += (
+            f"；入队 {batch['queued_count']}，跳过 {batch['skipped_count']}"
+        )
+        for item in batch["queued"]:
+            for s in saved:
+                if s["path"] == item["manuscript_path"]:
+                    s["job_id"] = item["job_id"]
+                    s["episode_id"] = item.get("episode_id")
+        for item in batch["skipped"]:
+            for s in saved:
+                if s["path"] == item["manuscript_path"]:
+                    s["skipped"] = item.get("reason")
+                    s["episode_id"] = item.get("episode_id")
+                    s["audio_path"] = item.get("audio_path")
+
+    return UploadResponse(ok=True, ip_id=ip_id, saved=saved, message=message)
+
+
+@app.post("/api/preview")
+def preview_speech(req: PreviewRequest):
+    """合成前短片试听：截断正文，默认 edge，返回 mp3（不入队）。"""
+    if req.ip_id not in list_ips():
+        raise HTTPException(status_code=400, detail=f"未知 IP: {req.ip_id}")
+    body = (req.text or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="请输入要试听的文本")
+    if not clip_for_preview(body):
+        raise HTTPException(status_code=400, detail="没有可试听的文字")
+    try:
+        path = preview_temp_mp3(
+            ip_id=req.ip_id,
+            text=body,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            tts_provider=req.tts_provider,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"试听失败: {exc}") from exc
+
+    def _cleanup() -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return FileResponse(
+        path,
+        media_type="audio/mpeg",
+        filename="preview.mp3",
+        background=BackgroundTask(_cleanup),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/compose", response_model=ComposeResponse)
+def compose_text(req: ComposeRequest) -> ComposeResponse:
+    """粘贴文本直接入队合成（工厂页主路径）。"""
+    if req.ip_id not in list_ips():
+        raise HTTPException(status_code=400, detail=f"未知 IP: {req.ip_id}")
+    body = (req.text or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="请输入要朗读的文本")
+    if len(body) > _COMPOSE_MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"文本过长（最多 {_COMPOSE_MAX_CHARS} 字）",
+        )
+    title = _compose_title(body, req.title)
+    dest_dir = UPLOAD_DIR / req.ip_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / _compose_filename(title)
+    _write_compose_manuscript(
+        dest=dest,
+        title=title,
+        body=body,
+        rights_kind=req.default_rights_kind or "original",
+        rights_source=req.default_rights_source or "工厂页口述",
+    )
+    job = enqueue_produce(
+        ip_id=req.ip_id,
+        manuscript_path=str(dest),
+        tts_provider=req.tts_provider,
+        voice_id=req.voice_id,
+        reading_style=req.reading_style,
+        default_rights_kind=req.default_rights_kind or "original",
+        default_rights_source=req.default_rights_source or "工厂页口述",
+    )
+    return ComposeResponse(
+        ok=True,
+        ip_id=req.ip_id,
+        job_id=job["id"],
+        manuscript_path=str(dest),
+        title=title,
+        message="已入队，合成完成后可试听",
+    )
+
+
+@app.post("/api/jobs/produce", response_model=ProduceJobAccepted)
+def produce_job(req: ProduceRequest) -> ProduceJobAccepted:
+    path = _resolve_path(req.manuscript_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"文稿不存在: {path}")
+    job = enqueue_produce(
+        ip_id=req.ip_id,
+        manuscript_path=str(path),
+        tts_provider=req.tts_provider,
+        voice_id=req.voice_id,
+        reading_style=req.reading_style,
+        default_rights_kind=req.default_rights_kind,
+        default_rights_source=req.default_rights_source,
+    )
+    return ProduceJobAccepted(job_id=job["id"], status="queued")
+
+
+@app.post("/api/jobs/produce-batch", response_model=ProduceBatchResponse)
+def produce_batch(req: ProduceBatchRequest) -> ProduceBatchResponse:
+    paths = [_resolve_path(p) for p in req.manuscript_paths]
+    directory = _resolve_path(req.manuscript_dir) if req.manuscript_dir else None
+    if not paths and directory is None:
+        raise HTTPException(status_code=400, detail="需要 manuscript_dir 或 manuscript_paths")
+    try:
+        result = enqueue_batch(
+            ip_id=req.ip_id,
+            manuscript_dir=directory,
+            manuscript_paths=paths or None,
+            tts_provider=req.tts_provider,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            force=req.force,
+            default_rights_kind=req.default_rights_kind,
+            default_rights_source=req.default_rights_source,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return ProduceBatchResponse(**result)
+
+
+@app.get("/api/jobs", response_model=JobListResponse)
+def list_produce_jobs(
+    status: str | None = Query(default=None),
+    ip_id: str | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> JobListResponse:
+    rows = job_store.list_jobs(status=status, ip_id=ip_id, limit=limit)
+    return JobListResponse(jobs=[_job_response(r) for r in rows])
+
+
+@app.get("/api/jobs/{job_id}", response_model=JobStatusResponse)
+def get_produce_job(job_id: str) -> JobStatusResponse:
+    row = job_store.get_job(job_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未找到任务 {job_id}")
+    return _job_response(row)
+
+
+@app.get("/api/guide", response_class=PlainTextResponse)
+def guide_text() -> str:
+    return GUIDE_TEXT + "\n"
+
+
+_static = BASE_DIR / "static"
+if _static.is_dir():
+    app.mount("/", StaticFiles(directory=_static, html=True), name="static")

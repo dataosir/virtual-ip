@@ -1,18 +1,115 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
+
+from app.models.domain import EPISODE_STATUSES, EpisodeStatus
+
+
+class JobCounts(BaseModel):
+    queued: int = 0
+    running: int = 0
+    succeeded: int = 0
+    failed: int = 0
 
 
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
     tts_provider: str
+    jobs: JobCounts = Field(default_factory=JobCounts)
+    ffmpeg_available: bool = False
+    breath_enabled: bool = False
+    voices: list[str] = Field(default_factory=list)
+    reading_presets: list[dict[str, str]] = Field(default_factory=list)
+    tts_providers: list[str] = Field(default_factory=list)
+    tts: dict = Field(default_factory=dict)
 
 
 class ProduceRequest(BaseModel):
     ip_id: str = Field(..., description="ips/<id>.yaml 中的 IP id")
     manuscript_path: str = Field(
         ..., description="相对仓库根或绝对路径的文稿 Markdown"
+    )
+    tts_provider: str | None = Field(
+        default=None, description="覆盖 TTS_PROVIDER：edge | cosyvoice | mock"
+    )
+    voice_id: str | None = Field(
+        default=None, description="覆盖音色（edge 公开合成音，非声纹克隆）"
+    )
+    reading_style: str | None = Field(
+        default=None,
+        description="朗读预设：gentle_girl | warm_friend | literary | neutral；空则用 IP YAML",
+    )
+    default_rights_kind: str | None = Field(
+        default=None, description="文稿无 rights 时默认 kind"
+    )
+    default_rights_source: str | None = Field(
+        default=None, description="文稿无 rights 时默认 source"
+    )
+
+
+class ProduceBatchRequest(BaseModel):
+    ip_id: str
+    manuscript_dir: str | None = None
+    manuscript_paths: list[str] = Field(default_factory=list)
+    tts_provider: str | None = None
+    voice_id: str | None = None
+    reading_style: str | None = None
+    force: bool = False
+    default_rights_kind: str | None = None
+    default_rights_source: str | None = None
+
+
+class ProduceBatchResponse(BaseModel):
+    ok: bool
+    ip_id: str
+    queued: list[dict] = Field(default_factory=list)
+    skipped: list[dict] = Field(default_factory=list)
+    queued_count: int = 0
+    skipped_count: int = 0
+
+
+class UploadResponse(BaseModel):
+    ok: bool
+    ip_id: str
+    saved: list[dict] = Field(default_factory=list)
+    message: str = ""
+
+
+class ComposeRequest(BaseModel):
+    """工厂页直接粘贴文本 → 落盘文稿并异步入队。"""
+
+    ip_id: str
+    text: str = Field(..., min_length=1, description="口播正文")
+    title: str | None = Field(default=None, description="可选标题；默认取正文首行或「口述」")
+    tts_provider: str | None = None
+    voice_id: str | None = None
+    reading_style: str | None = None
+    default_rights_kind: str | None = "original"
+    default_rights_source: str | None = "工厂页口述"
+
+
+class ComposeResponse(BaseModel):
+    ok: bool
+    ip_id: str
+    job_id: str
+    manuscript_path: str
+    title: str
+    message: str = ""
+
+
+class PreviewRequest(BaseModel):
+    """合成前短片试听（截断正文，不入队）。"""
+
+    ip_id: str
+    text: str = Field(..., min_length=1)
+    voice_id: str | None = None
+    reading_style: str | None = None
+    tts_provider: str | None = Field(
+        default=None,
+        description="默认 edge（快）；一般不必传",
     )
 
 
@@ -26,4 +123,97 @@ class ProduceResponse(BaseModel):
     upload_guide_path: str
     disclosure: str
     rights_kind: str
+    status: EpisodeStatus = "produced"
     message: str = ""
+
+
+class ProduceJobAccepted(BaseModel):
+    job_id: str
+    status: Literal["queued"] = "queued"
+
+
+class JobStatusResponse(BaseModel):
+    job_id: str
+    ip_id: str
+    manuscript_path: str
+    tts_provider: str = ""
+    voice_id: str = ""
+    reading_style: str = ""
+    status: Literal["queued", "running", "succeeded", "failed"]
+    error: str = ""
+    episode_id: str = ""
+    title: str = ""
+    audio_path: str = ""
+    export_dir: str = ""
+    upload_guide_path: str = ""
+    created_at: str = ""
+    updated_at: str = ""
+    started_at: str = ""
+    finished_at: str = ""
+
+
+class JobListResponse(BaseModel):
+    jobs: list[JobStatusResponse] = Field(default_factory=list)
+
+
+class EpisodeSummary(BaseModel):
+    ip_id: str
+    episode_id: str
+    title: str
+    export_dir: str
+    audio_path: str = ""
+    rights_kind: str
+    status: EpisodeStatus
+    platform_url: str = ""
+    created_at: str
+    updated_at: str = ""
+
+
+class EpisodeDetail(EpisodeSummary):
+    meta_path: str = ""
+    upload_guide_path: str = ""
+    voice_id: str = ""
+    disclosure: str = ""
+
+
+class EpisodeListResponse(BaseModel):
+    episodes: list[EpisodeSummary]
+
+
+class StatusUpdateRequest(BaseModel):
+    status: EpisodeStatus = Field(..., description="目标状态")
+    platform_url: str | None = Field(
+        default=None,
+        description="迁移到 uploaded 时必填；其它状态可选覆盖",
+    )
+
+
+class StatusUpdateResponse(BaseModel):
+    ok: bool
+    episode: EpisodeDetail
+    message: str = ""
+
+
+class RightsCheckRequest(BaseModel):
+    manuscript_path: str = Field(
+        ..., description="相对仓库根或绝对路径的文稿 Markdown"
+    )
+
+
+class RightsCheckResponse(BaseModel):
+    ok: bool
+    reason: str
+    episode_id: str = ""
+    title: str = ""
+    rights_kind: str = ""
+    source: str = ""
+
+
+class StatusCatalogResponse(BaseModel):
+    statuses: list[str] = Field(default_factory=lambda: list(EPISODE_STATUSES))
+    transitions: dict[str, list[str]]
+
+
+RightsKindLiteral = Literal[
+    "original", "public_domain", "licensed", "unauthorized", "unknown"
+]

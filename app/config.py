@@ -5,18 +5,66 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# 项目 .env 覆盖壳里残留的 TTS_* 等，避免开发机环境变量盖住本仓配置
+load_dotenv(override=True)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 DATA_DIR = BASE_DIR / os.getenv("DATA_DIR", "data")
 EXPORT_DIR = BASE_DIR / os.getenv("EXPORT_DIR", "data/exports")
+UPLOAD_DIR = BASE_DIR / os.getenv("UPLOAD_DIR", "data/uploads")
 IP_DIR = BASE_DIR / os.getenv("IP_DIR", "ips")
 SAMPLE_CONTENT_DIR = BASE_DIR / os.getenv("SAMPLE_CONTENT_DIR", "sample-content")
 
+# 页面可选 edge 音色（不克隆真人；仅微软目录公开合成音；女声优先）
+TTS_VOICE_CHOICES: tuple[str, ...] = (
+    "zh-CN-XiaoxiaoNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunxiNeural",
+    "zh-CN-YunyangNeural",
+    "zh-CN-YunjianNeural",
+)
+
+# TTS：edge（默认，无 GPU）| cosyvoice（自托管 HTTP）| mock
 TTS_PROVIDER = (os.getenv("TTS_PROVIDER") or "edge").strip().lower()
+# 主引擎失败时降级（空=不降级）。例：cosyvoice → edge
+TTS_FALLBACK = (os.getenv("TTS_FALLBACK") or "").strip().lower()
 TTS_VOICE = os.getenv("TTS_VOICE", "zh-CN-XiaoxiaoNeural").strip()
 TTS_RATE = os.getenv("TTS_RATE", "+0%").strip() or "+0%"
+TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz").strip() or "+0Hz"
+
+# CosyVoice 自托管 sidecar（官方 FastAPI；VIP 不内嵌权重）
+COSYVOICE_URL = (os.getenv("COSYVOICE_URL") or "").strip().rstrip("/")
+COSYVOICE_ENDPOINT = (os.getenv("COSYVOICE_ENDPOINT") or "/inference_instruct2").strip()
+# 自有/授权参考干声（相对仓库根或绝对路径）；禁止明星声纹
+COSYVOICE_REF_WAV = (os.getenv("COSYVOICE_REF_WAV") or "").strip()
+COSYVOICE_INSTRUCT = (
+    os.getenv("COSYVOICE_INSTRUCT")
+    or "用年轻女生温柔好听的声音慢慢朗读，像贴耳轻声说话，自然有起伏，带一点笑意，不要播音腔"
+).strip()
+COSYVOICE_SAMPLE_RATE = int(os.getenv("COSYVOICE_SAMPLE_RATE", "24000"))
+COSYVOICE_TIMEOUT_SEC = float(os.getenv("COSYVOICE_TIMEOUT_SEC", "120"))
+
+# 韵律停顿（edge 无 SSML break，靠切段+静音；见 docs/tech/PROSODY.md）
+TTS_PROSODY_ENABLED = os.getenv("TTS_PROSODY_ENABLED", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+TTS_PAUSE_SENTENCE_MS = int(os.getenv("TTS_PAUSE_SENTENCE_MS", "380"))
+TTS_PAUSE_PARAGRAPH_MS = int(os.getenv("TTS_PAUSE_PARAGRAPH_MS", "700"))
+TTS_PAUSE_DISCLOSURE_MS = int(os.getenv("TTS_PAUSE_DISCLOSURE_MS", "550"))
+
+# 气口混音（自有合成 breath，非声纹；需 ffmpeg）
+TTS_BREATH_ENABLED = os.getenv("TTS_BREATH_ENABLED", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+TTS_BREATH_ASSET = (os.getenv("TTS_BREATH_ASSET") or "").strip()
+TTS_BREATH_MIN_PAUSE_MS = int(os.getenv("TTS_BREATH_MIN_PAUSE_MS", "550"))
+TTS_BREATH_EVERY_N = max(1, int(os.getenv("TTS_BREATH_EVERY_N", "2")))
+TTS_BREATH_VOLUME = float(os.getenv("TTS_BREATH_VOLUME", "0.18"))
 
 AI_DISCLOSURE_ENABLED = os.getenv("AI_DISCLOSURE_ENABLED", "true").lower() in {
     "1",
@@ -38,4 +86,5 @@ BLOCKED_RIGHTS = frozenset({"unauthorized", "unknown", ""})
 def ensure_dirs() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     IP_DIR.mkdir(parents=True, exist_ok=True)

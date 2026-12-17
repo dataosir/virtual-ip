@@ -5,12 +5,20 @@ from pathlib import Path
 
 import yaml
 
-from app.models.domain import Manuscript, RightsInfo, RightsKind
+from app.models.domain import Manuscript, RightsInfo
 
 _FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
+_ALLOWED_KIND = frozenset(
+    {"original", "public_domain", "licensed", "unauthorized", "unknown"}
+)
 
 
-def load_manuscript(path: Path) -> Manuscript:
+def load_manuscript(
+    path: Path,
+    *,
+    default_rights_kind: str | None = None,
+    default_rights_source: str | None = None,
+) -> Manuscript:
     if not path.is_file():
         raise FileNotFoundError(f"文稿不存在: {path}")
 
@@ -32,8 +40,17 @@ def load_manuscript(path: Path) -> Manuscript:
         rights_raw = {}
 
     kind = str(rights_raw.get("kind") or meta.get("rights_kind") or "unknown").strip().lower()
-    if kind not in {"original", "public_domain", "licensed", "unauthorized", "unknown"}:
+    if kind not in _ALLOWED_KIND:
         kind = "unknown"
+
+    source = str(rights_raw.get("source") or "")
+    # 文稿未声明权利时，允许调用方注入目录/上传默认值
+    if kind in {"unknown", ""} and default_rights_kind:
+        kind = default_rights_kind.strip().lower()
+        if kind not in _ALLOWED_KIND:
+            kind = "unknown"
+        if not source and default_rights_source:
+            source = default_rights_source.strip()
 
     episode_id = str(meta.get("episode_id") or path.stem)
     title = str(meta.get("title") or episode_id)
@@ -44,7 +61,7 @@ def load_manuscript(path: Path) -> Manuscript:
         body=body,
         rights=RightsInfo(
             kind=kind,  # type: ignore[arg-type]
-            source=str(rights_raw.get("source") or ""),
+            source=source,
             note=str(rights_raw.get("note") or ""),
             license_ref=str(rights_raw.get("license_ref") or ""),
         ),

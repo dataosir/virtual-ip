@@ -1,4 +1,4 @@
-.PHONY: install dev test produce smoke reset
+.PHONY: install install-mcp dev test produce first list guide smoke reset seed-voice setup-cosyvoice cosyvoice-smoke
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
@@ -9,22 +9,57 @@ install:
 	$(PIP) install -r requirements.txt
 	$(PIP) install -r requirements-dev.txt
 	@test -f .env || cp .env.example .env
+	@echo ""
+	@echo "安装完成。下一步：make first   （产出第一条样例音频）"
+	@echo "或：      make guide  （看 3 分钟说明）"
+	@echo "或：      make dev    （打开网页引导台）"
+
+install-mcp:
+	$(PIP) install -r requirements-mcp.txt
 
 test:
 	$(PYTHON) -m pytest tests/ -q
 
 dev:
+	@echo "引导台: http://127.0.0.1:8091/"
+	@echo "接口文档: http://127.0.0.1:8091/docs"
 	$(VENV)/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8091
 
-# 产出样例第 1 集（读书轨 → 导出包）
+guide:
+	$(PYTHON) -m app.cli guide
+
+# 一键产出样例第 1 集（业务上的「第一条音频」）
+first:
+	$(PYTHON) -m app.cli first
+
+# CosyVoice 临时参考干声（edge 种子；正式请换授权录制）
+seed-voice:
+	$(PYTHON) scripts/seed_voice_ref.py
+
+# Apple Silicon：克隆 MPS fork + 装依赖 + 下模型（旁路目录，不进 VIP）
+# 本机 Mac 不推荐（慢+占内存）；仅文档遗留，默认请用 edge
+setup-cosyvoice:
+	@echo "本机请勿安装 CosyVoice（过慢且占内存）。主路径用 edge。" >&2
+	@echo "远程 GPU 时见 docs/tech/TTS_PROVIDERS.md" >&2
+	@exit 1
+
+cosyvoice-smoke:
+	@echo "本机 CosyVoice 已放弃；请用工厂页试听 / edge 合成。" >&2
+	@exit 1
+
+# 同 first（兼容旧习惯）
 produce:
 	$(PYTHON) -m app.cli produce \
 		--ip demo-reader \
 		--manuscript sample-content/ep01-gongban-duanwen.md
 
-smoke: produce
-	@test -f data/exports/demo-reader/ep01/episode.mp3
-	@test -f data/exports/demo-reader/ep01/netease-upload.md
+list:
+	$(PYTHON) -m app.cli list --ip demo-reader
+
+smoke: first
+	@test -n "$$(ls data/exports/demo-reader/ep01/*.{mp3,wav} 2>/dev/null)"
+	@test -f data/exports/demo-reader/ep01/upload-guide.md -o -f data/exports/demo-reader/ep01/netease-upload.md
+	@test -f data/exports/demo-reader/ep01/status.json
 	@echo "OK: export package ready"
 
 reset:
