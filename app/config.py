@@ -85,6 +85,11 @@ COSYVOICE_INSTRUCT = (
 COSYVOICE_SAMPLE_RATE = int(os.getenv("COSYVOICE_SAMPLE_RATE", "24000"))
 COSYVOICE_TIMEOUT_SEC = float(os.getenv("COSYVOICE_TIMEOUT_SEC", "120"))
 
+# 异步任务失败重试：最多重试次数与随机延迟区间（秒）
+JOB_MAX_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "3"))
+JOB_RETRY_BASE_SECONDS = float(os.getenv("JOB_RETRY_BASE_SECONDS", "15"))
+JOB_RETRY_MAX_SECONDS = float(os.getenv("JOB_RETRY_MAX_SECONDS", "300"))
+
 # 韵律停顿（edge 无 SSML break，靠切段+静音；见 docs/tech/PROSODY.md）
 TTS_PROSODY_ENABLED = os.getenv("TTS_PROSODY_ENABLED", "true").lower() in {
     "1",
@@ -117,6 +122,45 @@ AI_DISCLOSURE_TEXT = (
 
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8091"))
+
+# 迁移期访问鉴权（统一登录中心落地前；见 docs/tech/LOGIN_CENTER_PLAN.md）
+# 配置 API_AUTH_TOKEN 后自动启用；API_AUTH_REQUIRED=1 时即使未配令牌也强制拒绝
+API_AUTH_TOKEN = (os.getenv("API_AUTH_TOKEN") or os.getenv("VIP_AUTH_TOKEN") or "").strip()
+API_AUTH_REQUIRED = os.getenv("API_AUTH_REQUIRED", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+API_AUTH_COOKIE_NAME = (os.getenv("API_AUTH_COOKIE_NAME") or "vip_session").strip() or "vip_session"
+API_AUTH_COOKIE_TTL_SECONDS = max(
+    300, int(os.getenv("API_AUTH_COOKIE_TTL_SECONDS", str(7 * 24 * 3600)))
+)
+API_AUTH_COOKIE_SECURE = os.getenv("API_AUTH_COOKIE_SECURE", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+# 上传限制
+MAX_UPLOAD_FILES = max(1, int(os.getenv("MAX_UPLOAD_FILES", "50")))
+MAX_UPLOAD_TOTAL_BYTES = max(
+    1024 * 1024, int(float(os.getenv("MAX_UPLOAD_TOTAL_MB", "200")) * 1024 * 1024)
+)
+
+# 额外允许的文稿根目录（逗号分隔，相对仓库根或绝对路径）
+MANUSCRIPT_EXTRA_ROOTS = tuple(
+    Path(item.strip())
+    for item in os.getenv("MANUSCRIPT_EXTRA_ROOTS", "").split(",")
+    if item.strip()
+)
 
 # 文本权利：允许的 rights.kind
 ALLOWED_RIGHTS = frozenset({"original", "public_domain", "licensed"})

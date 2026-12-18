@@ -2,100 +2,221 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f5f7" />
   <title>virtual-ip</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,560&family=Noto+Sans+SC:wght@400;500;600&display=optional" rel="stylesheet" />
   <style>
     :root {
-      --ink: #1f1f1f;
-      --muted: #5f6368;
-      --line: #e8eaed;
-      --bg: #f0f4f9;
-      --surface: #ffffff;
-      --accent: #0b57d0;
-      --accent-soft: #d3e3fd;
-      --accent-hover: #0842a0;
-      --ok: #137333;
-      --warn: #b3261e;
-      --radius: 1.25rem;
-      --shadow: 0 1px 2px rgba(60, 64, 67, 0.08), 0 2px 8px rgba(60, 64, 67, 0.06);
+      color-scheme: light dark;
+      --ink: #1d1d1f;
+      --muted: #6e6e73;
+      --tertiary: #86868b;
+      --line: rgba(0, 0, 0, 0.08);
+      --line-strong: rgba(0, 0, 0, 0.14);
+      --bg: #f5f5f7;
+      --surface: rgba(255, 255, 255, 0.78);
+      --surface-solid: #ffffff;
+      --fill: rgba(118, 118, 128, 0.12);
+      --fill-hover: rgba(118, 118, 128, 0.18);
+      --accent: #0071e3;
+      --accent-hover: #0077ed;
+      --accent-soft: rgba(0, 113, 227, 0.1);
+      --accent-soft-hover: rgba(0, 113, 227, 0.16);
+      --ok: #248a3d;
+      --ok-soft: rgba(52, 199, 89, 0.14);
+      --warn: #d70015;
+      --warn-soft: rgba(255, 59, 48, 0.12);
+      --radius: 22px;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 30px rgba(0, 0, 0, 0.06);
+      --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.14);
+      --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
     }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #f5f5f7;
+        --muted: #a1a1a6;
+        --tertiary: #8e8e93;
+        --line: rgba(255, 255, 255, 0.1);
+        --line-strong: rgba(255, 255, 255, 0.18);
+        --bg: #000000;
+        --surface: rgba(28, 28, 30, 0.78);
+        --surface-solid: #1c1c1e;
+        --fill: rgba(118, 118, 128, 0.24);
+        --fill-hover: rgba(118, 118, 128, 0.34);
+        --accent: #0a84ff;
+        --accent-hover: #409cff;
+        --accent-soft: rgba(10, 132, 255, 0.18);
+        --accent-soft-hover: rgba(10, 132, 255, 0.26);
+        --ok: #30d158;
+        --ok-soft: rgba(48, 209, 88, 0.16);
+        --warn: #ff453a;
+        --warn-soft: rgba(255, 69, 58, 0.16);
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.35);
+        --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.55);
+        --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23a1a1a6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+      }
+    }
+
     * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
-      min-height: 100vh;
+      min-height: 100dvh;
       color: var(--ink);
       background:
-        radial-gradient(ellipse 90% 55% at 50% -10%, #dce8f8 0%, transparent 55%),
+        radial-gradient(60rem 32rem at 12% -10%, rgba(0, 113, 227, 0.12), transparent 60%),
+        radial-gradient(46rem 28rem at 100% 0%, rgba(175, 82, 222, 0.08), transparent 55%),
         var(--bg);
-      font-family: "Noto Sans SC", "PingFang SC", sans-serif;
-      line-height: 1.55;
+      background-attachment: fixed;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+        "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
       -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
     main {
-      max-width: 42rem;
+      width: min(100% - 2rem, 68rem);
       margin: 0 auto;
-      padding: 2.75rem 1.25rem 5rem;
+      padding: clamp(1.5rem, 4vw, 3.25rem) 0 max(6rem, calc(env(safe-area-inset-bottom) + 5rem));
     }
+
     .hero {
-      text-align: center;
-      margin-bottom: 1.75rem;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem 1.5rem;
+      flex-wrap: wrap;
+      margin-bottom: clamp(1.25rem, 3vw, 2rem);
+      padding: 0 0.25rem;
+    }
+    .hero-copy { min-width: 0; }
+    .hero-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.46rem 0.9rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background 0.15s ease, transform 0.12s ease;
+    }
+    .nav-link:hover { background: var(--accent-soft-hover); }
+    .nav-link:active { transform: scale(0.97); }
+    .eyebrow {
+      display: inline-block;
+      margin-bottom: 0.45rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
     }
     .brand {
       margin: 0;
-      font-family: Fraunces, "Songti SC", serif;
-      font-size: clamp(1.85rem, 5vw, 2.35rem);
-      font-weight: 560;
-      letter-spacing: -0.02em;
+      font-size: clamp(2.1rem, 5.5vw, 3rem);
+      font-weight: 700;
+      letter-spacing: -0.045em;
+      line-height: 1.06;
       color: var(--ink);
     }
     .lead {
-      margin: 0.55rem auto 0;
-      max-width: 26rem;
+      margin: 0.55rem 0 0;
+      max-width: 34rem;
       color: var(--muted);
-      font-size: 0.98rem;
+      font-size: clamp(0.92rem, 1.6vw, 1.02rem);
     }
     .conn {
-      margin: 0.65rem 0 0;
-      font-size: 0.8rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      margin: 0;
+      padding: 0.4rem 0.8rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface);
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
+      font-size: 0.78rem;
       color: var(--muted);
-      opacity: 0.85;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
-    .conn.bad { color: var(--warn); opacity: 1; }
+    .conn::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      background: #34c759;
+      box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.16);
+    }
+    .conn.bad { color: var(--warn); }
+    .conn.bad::before {
+      background: var(--warn);
+      box-shadow: 0 0 0 3px var(--warn-soft);
+    }
+    .conn:empty { display: none; }
 
-    .composer {
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: clamp(1rem, 2vw, 1.35rem);
+      align-items: start;
+    }
+
+    .composer, .panel {
       background: var(--surface);
       border: 1px solid var(--line);
       border-radius: var(--radius);
       box-shadow: var(--shadow);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+    }
+    .composer {
       padding: 0.85rem;
-      margin-bottom: 1.25rem;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .composer:focus-within {
+      border-color: rgba(0, 113, 227, 0.38);
+      box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow);
     }
     .compose-text {
       display: block;
       width: 100%;
-      min-height: 9.5rem;
-      max-height: 40vh;
+      min-height: 12rem;
+      max-height: 48vh;
       resize: vertical;
       border: none;
       outline: none;
       background: transparent;
       font: inherit;
-      font-size: 1.05rem;
-      line-height: 1.6;
+      font-size: 1.04rem;
+      line-height: 1.68;
       color: var(--ink);
-      padding: 0.85rem 0.9rem 0.4rem;
+      padding: 1rem 1rem 0.65rem;
+      border-radius: calc(var(--radius) - 4px);
     }
-    .compose-text::placeholder { color: #9aa0a6; }
+    .compose-text::placeholder { color: var(--tertiary); }
+
     .compose-foot {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.35rem 0.75rem;
-      padding: 0.35rem 0.55rem 0.15rem;
+      gap: 0.4rem 0.6rem;
+      padding: 0.65rem 0.7rem 0.2rem;
       border-top: 1px solid var(--line);
     }
     .file-chip {
@@ -110,197 +231,265 @@
     .drop-mini {
       display: inline-flex;
       align-items: center;
-      gap: 0.25rem;
-      font-size: 0.85rem;
+      gap: 0.35rem;
+      font-size: 0.84rem;
+      font-weight: 500;
       color: var(--accent);
       cursor: pointer;
-      padding: 0.25rem 0.4rem;
-      border-radius: 0.5rem;
+      padding: 0.38rem 0.7rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      transition: background 0.15s ease;
     }
-    .drop-mini:hover { background: var(--accent-soft); }
+    .drop-mini:hover { background: var(--accent-soft-hover); }
+    .drop-mini svg { width: 0.95rem; height: 0.95rem; flex: 0 0 auto; }
     .drop-mini input { display: none; }
     .composer.drag {
       border-color: var(--accent);
-      box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
+      box-shadow: 0 0 0 4px var(--accent-soft), var(--shadow);
     }
+
     .actions {
       display: flex;
       align-items: center;
       justify-content: flex-end;
-      gap: 0.5rem;
-      margin-top: 0.75rem;
-      padding: 0 0.25rem 0.15rem;
+      gap: 0.55rem;
+      padding: 0.55rem 0.45rem 0.35rem;
+    }
+    button.primary, button#btnPreview {
+      appearance: none;
+      font: inherit;
+      font-size: 0.92rem;
+      font-weight: 600;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease,
+        border-color 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
     }
     button.primary {
-      appearance: none;
       border: none;
-      cursor: pointer;
-      font: inherit;
-      font-weight: 500;
-      font-size: 0.95rem;
-      padding: 0.7rem 1.35rem;
-      border-radius: 999px;
+      padding: 0.68rem 1.35rem;
       background: var(--accent);
       color: #fff;
-      transition: background 0.15s ease, transform 0.15s ease;
+      box-shadow: 0 1px 2px rgba(0, 113, 227, 0.24);
     }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.primary:active:not(:disabled) { transform: scale(0.97); }
+    button.primary:disabled { opacity: 0.5; cursor: wait; }
     button#btnPreview {
-      font-size: 0.95rem;
-      font-weight: 500;
-      padding: 0.65rem 1.1rem;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: #fff;
+      padding: 0.64rem 1.15rem;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-solid);
       color: var(--ink);
     }
     button#btnPreview:hover:not(:disabled) {
+      border-color: rgba(0, 113, 227, 0.35);
       background: var(--accent-soft);
-      border-color: transparent;
       color: var(--accent);
     }
-    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
-    button.primary:active:not(:disabled) { transform: scale(0.98); }
-    button.primary:disabled { opacity: 0.5; cursor: wait; }
+    button#btnPreview:active:not(:disabled) { transform: scale(0.97); }
+    button#btnPreview:disabled { opacity: 0.55; cursor: wait; }
     button.ghost, button.linkish {
       appearance: none;
       border: none;
       background: transparent;
       cursor: pointer;
       font: inherit;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
+      font-weight: 500;
       color: var(--accent);
-      padding: 0.35rem 0.5rem;
-      border-radius: 0.5rem;
+      padding: 0.35rem 0.55rem;
+      border-radius: 10px;
+      transition: background 0.15s ease;
     }
     button.ghost:hover, button.linkish:hover { background: var(--accent-soft); }
     button.ghost:disabled, button.linkish:disabled { opacity: 0.45; cursor: wait; }
 
     details.more {
-      margin-top: 0.35rem;
-      padding: 0 0.35rem;
+      margin: 0.2rem 0.45rem 0;
+      border-top: 1px solid var(--line);
+      padding-top: 0.15rem;
     }
     details.more summary {
+      display: flex;
+      align-items: center;
+      gap: 0.35rem;
       cursor: pointer;
       color: var(--muted);
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       list-style: none;
       user-select: none;
-      padding: 0.35rem 0;
+      padding: 0.7rem 0;
     }
     details.more summary::-webkit-details-marker { display: none; }
-    details.more summary::before { content: "› "; display: inline-block; transition: transform 0.15s; }
-    details.more[open] summary::before { transform: rotate(90deg); }
+    details.more summary::before {
+      content: "";
+      width: 0.42rem;
+      height: 0.42rem;
+      border-right: 1.5px solid currentColor;
+      border-bottom: 1.5px solid currentColor;
+      transform: rotate(-45deg);
+      transition: transform 0.18s ease;
+      margin-right: 0.15rem;
+      opacity: 0.7;
+    }
+    details.more[open] summary::before { transform: rotate(45deg); }
     .more-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 0.65rem;
-      padding: 0.35rem 0 0.5rem;
-    }
-    @media (max-width: 520px) {
-      .more-grid { grid-template-columns: 1fr; }
+      gap: 0.75rem;
+      padding: 0.1rem 0 0.65rem;
     }
     label.field {
       display: flex;
       flex-direction: column;
-      gap: 0.28rem;
-      font-size: 0.8rem;
+      gap: 0.35rem;
+      font-size: 0.79rem;
+      font-weight: 500;
       color: var(--muted);
     }
     label.field.span2 { grid-column: 1 / -1; }
     select, input[type="text"] {
       font: inherit;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       color: var(--ink);
       border: 1px solid var(--line);
-      background: #fff;
-      border-radius: 0.65rem;
-      padding: 0.55rem 0.7rem;
+      background-color: var(--surface-solid);
+      border-radius: 10px;
+      padding: 0.58rem 0.75rem;
       width: 100%;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    select {
+      appearance: none;
+      background-image: var(--chevron);
+      background-repeat: no-repeat;
+      background-position: right 0.65rem center;
+      background-size: 12px;
+      padding-right: 2rem;
+    }
+    select:focus, input[type="text"]:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
     }
     .check {
       display: flex;
       align-items: center;
-      gap: 0.4rem;
+      gap: 0.55rem;
       font-size: 0.85rem;
       color: var(--muted);
       grid-column: 1 / -1;
+      padding-top: 0.1rem;
+    }
+    .check input[type="checkbox"] {
+      width: 1rem;
+      height: 1rem;
+      margin: 0;
+      accent-color: var(--accent);
     }
     .status {
-      min-height: 1.1rem;
-      margin: 0.45rem 0.35rem 0;
-      font-size: 0.88rem;
+      min-height: 1.15rem;
+      margin: 0.35rem 0.55rem 0.15rem;
+      font-size: 0.84rem;
       color: var(--muted);
       white-space: pre-wrap;
     }
+    .status:empty { display: none; }
     .status.err { color: var(--warn); }
 
-    .panel {
-      margin-top: 0.25rem;
-    }
+    .panel { padding: 1.05rem; }
     .panel-head {
       display: flex;
-      align-items: baseline;
+      align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      margin-bottom: 0.65rem;
-      padding: 0 0.2rem;
+      gap: 0.6rem 0.9rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.75rem;
+      padding: 0 0.15rem;
+    }
+    .panel-title {
+      display: flex;
+      align-items: baseline;
+      gap: 0.55rem;
+      min-width: 0;
     }
     .panel-head h2 {
       margin: 0;
-      font-size: 0.95rem;
+      font-size: 1.02rem;
       font-weight: 600;
+      letter-spacing: -0.015em;
     }
-    .panel-head .muted { color: var(--muted); font-size: 0.82rem; }
+    .panel-head .muted { color: var(--tertiary); font-size: 0.78rem; }
     .job-tools { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+    .job-tools button {
+      border: 1px solid var(--line);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 0.4rem 0.72rem;
+      border-radius: 999px;
+    }
+    .job-tools button:hover {
+      border-color: rgba(0, 113, 227, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
     .job-filters {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 0.5rem;
-      margin: 0 0.2rem 0.65rem;
+      gap: 0.55rem 0.75rem;
+      padding: 0.55rem 0.7rem;
+      margin-bottom: 0.85rem;
+      border-radius: 14px;
+      background: var(--fill);
     }
     .job-filters label {
       display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
-      font-size: 0.82rem;
+      gap: 0.4rem;
+      font-size: 0.78rem;
+      font-weight: 500;
       color: var(--muted);
+      flex: 0 1 auto;
+      min-width: 0;
     }
     .job-filters select {
-      appearance: none;
-      font: inherit;
-      font-size: 0.85rem;
-      padding: 0.32rem 1.7rem 0.32rem 0.65rem;
-      border: 1px solid var(--line);
-      border-radius: 0.6rem;
-      background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23757575' d='M2.5 4.5 6 8l3.5-3.5z'/%3E%3C/svg%3E") no-repeat right 0.55rem center;
-      color: var(--ink);
-      max-width: 16rem;
-      text-overflow: ellipsis;
+      width: auto;
+      max-width: 15rem;
+      font-size: 0.82rem;
+      padding: 0.36rem 1.8rem 0.36rem 0.65rem;
+      border-radius: 9px;
+      background-color: var(--surface-solid);
     }
-    .job-filters select:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 2px var(--accent-soft);
-    }
+    .job-filters button { margin-left: auto; }
 
-    .job-list { display: flex; flex-direction: column; gap: 0.55rem; }
+    .job-list { display: flex; flex-direction: column; gap: 0.6rem; }
     .job {
-      background: var(--surface);
+      background: var(--surface-solid);
       border: 1px solid var(--line);
-      border-radius: 1rem;
-      padding: 0.85rem 1rem;
-      box-shadow: 0 1px 2px rgba(60, 64, 67, 0.04);
+      border-radius: 16px;
+      padding: 0.85rem 0.95rem;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
     }
-    .job.enter {
-      animation: rise 0.22s ease both;
+    .job:hover {
+      border-color: var(--line-strong);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
     }
+    .job.enter { animation: rise 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
     @keyframes rise {
-      from { opacity: 0; transform: translateY(4px); }
+      from { opacity: 0; transform: translateY(5px); }
       to { opacity: 1; transform: none; }
     }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1); }
+    }
     @media (prefers-reduced-motion: reduce) {
-      .job.enter, .player-dock.on { animation: none; }
+      .job.enter, .player-dock.on.enter, .badge.run::before { animation: none; }
     }
     .job-top {
       display: flex;
@@ -309,170 +498,279 @@
       gap: 0.75rem;
     }
     .job-name {
-      font-weight: 500;
-      font-size: 0.95rem;
+      font-weight: 600;
+      font-size: 0.92rem;
+      letter-spacing: -0.01em;
       word-break: break-all;
     }
-    .job-meta { color: var(--muted); font-size: 0.78rem; margin-top: 0.15rem; }
+    .job-meta {
+      color: var(--tertiary);
+      font-size: 0.76rem;
+      margin-top: 0.18rem;
+      font-variant-numeric: tabular-nums;
+    }
     .badge {
       flex-shrink: 0;
-      font-size: 0.75rem;
-      font-weight: 500;
-      padding: 0.2rem 0.55rem;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.22rem 0.6rem;
       border-radius: 999px;
-      background: #eef0f2;
+      background: var(--fill);
       color: var(--muted);
+      white-space: nowrap;
     }
-    .badge.ok { background: #e6f4ea; color: var(--ok); }
-    .badge.bad { background: #fce8e6; color: var(--warn); }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.bad { background: var(--warn-soft); color: var(--warn); }
     .badge.run { background: var(--accent-soft); color: var(--accent); }
+    .badge.run::before {
+      content: "";
+      width: 0.38rem;
+      height: 0.38rem;
+      border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1.4s ease-in-out infinite;
+    }
     .job-err {
-      margin-top: 0.45rem;
-      font-size: 0.82rem;
+      margin-top: 0.55rem;
+      padding: 0.5rem 0.65rem;
+      border-radius: 10px;
+      background: var(--warn-soft);
+      font-size: 0.8rem;
       color: var(--warn);
-      line-height: 1.4;
+      line-height: 1.45;
       word-break: break-word;
     }
     .job-err a { color: inherit; }
     .job-ops {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.15rem;
-      margin-top: 0.55rem;
+      gap: 0.35rem;
+      margin-top: 0.65rem;
     }
-    .job-ops a {
-      font-size: 0.88rem;
+    .job-ops a, .job-ops button.linkish {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.8rem;
+      font-weight: 500;
       color: var(--accent);
       text-decoration: none;
-      padding: 0.35rem 0.5rem;
-      border-radius: 0.5rem;
+      padding: 0.34rem 0.7rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      transition: background 0.15s ease;
     }
-    .job-ops a:hover { background: var(--accent-soft); }
+    .job-ops a:hover, .job-ops button.linkish:hover {
+      background: var(--accent-soft-hover);
+    }
     .empty {
       text-align: center;
-      color: var(--muted);
-      font-size: 0.9rem;
-      padding: 1.75rem 1rem;
+      color: var(--tertiary);
+      font-size: 0.88rem;
+      padding: 2.5rem 1rem;
+      border: 1px dashed var(--line-strong);
+      border-radius: 16px;
     }
 
     .player-dock {
       position: sticky;
-      bottom: 1rem;
-      margin-top: 1rem;
+      bottom: max(0.85rem, env(safe-area-inset-bottom));
+      z-index: 20;
+      margin-top: 1.15rem;
       background: var(--surface);
       border: 1px solid var(--line);
-      border-radius: var(--radius);
-      box-shadow: var(--shadow);
-      padding: 0.85rem 1rem;
+      border-radius: 20px;
+      box-shadow: var(--shadow-float);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      padding: 0.8rem 1rem;
       display: none;
     }
     .player-dock.on { display: block; }
-    .player-dock.on.enter { animation: rise 0.2s ease both; }
+    .player-dock.on.enter { animation: rise 0.22s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
     .player-title {
-      font-size: 0.88rem;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.82rem;
+      font-weight: 500;
       color: var(--muted);
-      margin-bottom: 0.4rem;
+      margin-bottom: 0.45rem;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    audio { width: 100%; height: 2.25rem; }
+    .player-title::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    audio {
+      width: 100%;
+      height: 2.4rem;
+      border-radius: 999px;
+      accent-color: var(--accent);
+    }
+
+    @media (max-width: 880px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      main {
+        width: min(100% - 1.5rem, 68rem);
+        padding-top: 1.35rem;
+      }
+      .hero {
+        align-items: flex-start;
+        margin-bottom: 1.15rem;
+      }
+      .hero-side {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .brand { font-size: clamp(2rem, 10vw, 2.5rem); }
+      .composer { padding: 0.65rem; border-radius: 20px; }
+      .compose-text {
+        min-height: 9.5rem;
+        padding: 0.8rem 0.8rem 0.5rem;
+        font-size: 1rem;
+      }
+      .actions { padding: 0.5rem 0.25rem 0.3rem; }
+      .actions button { flex: 1 1 0; }
+      .more-grid { grid-template-columns: 1fr; }
+      .panel { padding: 0.85rem; border-radius: 20px; }
+      .panel-head { align-items: flex-start; }
+      .job-tools { width: 100%; }
+      .job-tools button { flex: 1 1 auto; }
+      .job-filters { padding: 0.55rem 0.6rem; }
+      .job-filters label { flex: 1 1 100%; }
+      .job-filters select { flex: 1; width: 100%; max-width: none; }
+      .job-filters button { margin-left: 0; }
+      .job { padding: 0.8rem 0.85rem; border-radius: 14px; }
+      .player-dock { border-radius: 18px; padding: 0.7rem 0.85rem; }
+    }
+    @media (max-width: 420px) {
+      .hero .conn { margin-top: 0.25rem; }
+    }
   </style>
 </head>
 <body>
   <main>
     <header class="hero">
-      <h1 class="brand">virtual-ip</h1>
-      <p class="lead">输入文稿，先试听音色，再整段合成；也可上传已切好的章节。</p>
-      <p class="conn" id="conn"></p>
+      <div class="hero-copy">
+        <span class="eyebrow">Voice Studio</span>
+        <h1 class="brand">virtual-ip</h1>
+        <p class="lead">输入文稿，先试听音色，再整段合成；也可上传已切好的章节。</p>
+      </div>
+      <div class="hero-side">
+        <a class="nav-link" href="/tasks">任务管理 →</a>
+        <p class="conn" id="conn"></p>
+      </div>
     </header>
 
-    <section class="composer" id="composer" aria-label="合成文稿">
-      <textarea
-        id="composeText"
-        class="compose-text"
-        rows="6"
-        maxlength="50000"
-        placeholder="在这里输入或粘贴要朗读的文字…"
-        aria-label="口播正文"
-      ></textarea>
-      <div class="compose-foot">
-        <label class="drop-mini" id="drop" for="files" title="上传 .md / .epub / .txt">
-          上传文件
-          <input type="file" id="files" accept=".md,.markdown,.epub,.txt,text/plain,text/markdown,application/epub+zip" multiple />
-        </label>
-        <span class="file-chip" id="fileChip" hidden></span>
-        <button type="button" class="ghost" id="btnClear" hidden>清除</button>
-      </div>
-      <div class="actions">
-        <button type="button" class="ghost" id="btnPreview">试听</button>
-        <button type="button" class="primary" id="btnUpload">开始合成</button>
-      </div>
-      <details class="more" id="more">
-        <summary>更多选项</summary>
-        <div class="more-grid">
-          <label class="field">IP
-            <select id="ipId"></select>
+    <div class="workspace">
+      <section class="composer" id="composer" aria-label="合成文稿">
+        <textarea
+          id="composeText"
+          class="compose-text"
+          rows="6"
+          maxlength="50000"
+          placeholder="在这里输入或粘贴要朗读的文字…"
+          aria-label="口播正文"
+        ></textarea>
+        <div class="compose-foot">
+          <label class="drop-mini" id="drop" for="files" title="上传 .md / .epub / .txt">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 10.5V2.5" />
+              <path d="m4.75 5.5 3.25-3.25L11.25 5.5" />
+              <path d="M2.75 10v2.25c0 .55.45 1 1 1h8.5c.55 0 1-.45 1-1V10" />
+            </svg>
+            上传文件
+            <input type="file" id="files" accept=".md,.markdown,.epub,.txt,text/plain,text/markdown,application/epub+zip" multiple />
           </label>
-          <label class="field">朗读风格
-            <select id="readingStyle"></select>
-          </label>
-          <label class="field">音色
-            <select id="voiceId"></select>
-          </label>
-          <label class="field">默认权利
-            <select id="rightsKind">
-              <option value="original">自有 original</option>
-              <option value="public_domain">公版 public_domain</option>
-              <option value="licensed">已授权 licensed</option>
+          <span class="file-chip" id="fileChip" hidden></span>
+          <button type="button" class="ghost" id="btnClear" hidden>清除</button>
+        </div>
+        <div class="actions">
+          <button type="button" class="ghost" id="btnPreview">试听</button>
+          <button type="button" class="primary" id="btnUpload">开始合成</button>
+        </div>
+        <details class="more" id="more">
+          <summary>更多选项</summary>
+          <div class="more-grid">
+            <label class="field">IP
+              <select id="ipId"></select>
+            </label>
+            <label class="field">朗读风格
+              <select id="readingStyle"></select>
+            </label>
+            <label class="field">音色
+              <select id="voiceId"></select>
+            </label>
+            <label class="field">默认权利
+              <select id="rightsKind">
+                <option value="original">自有 original</option>
+                <option value="public_domain">公版 public_domain</option>
+                <option value="licensed">已授权 licensed</option>
+              </select>
+            </label>
+            <label class="field span2">权利来源
+              <input type="text" id="rightsSource" placeholder="如：自撰（可留空）" />
+            </label>
+            <label class="check">
+              <input type="checkbox" id="force" />
+              已有音频也强制重做
+            </label>
+          </div>
+        </details>
+        <p class="status" id="uploadStatus" role="status"></p>
+      </section>
+
+      <section class="panel" aria-labelledby="tasks-title">
+        <div class="panel-head">
+          <div class="panel-title">
+            <h2 id="tasks-title">最近任务</h2>
+            <span class="muted" id="jobHint"></span>
+          </div>
+          <div class="job-tools">
+            <button type="button" class="linkish" id="btnZipAll" title="打包下载当前筛选范围已产出的全部音频，默认以书籍或文稿名称命名">打包下载全部音频</button>
+            <button type="button" class="linkish" id="btnMergeAll" title="把当前 IP 已产出的音频按顺序合并为单个 MP3">合并为单个 MP3</button>
+          </div>
+        </div>
+        <div class="job-filters" aria-label="任务筛选">
+          <label>状态
+            <select id="jobStatusFilter">
+              <option value="">全部状态</option>
+              <option value="queued">排队中</option>
+              <option value="running">合成中</option>
+              <option value="succeeded">已完成</option>
+              <option value="failed">失败</option>
             </select>
           </label>
-          <label class="field span2">权利来源
-            <input type="text" id="rightsSource" placeholder="如：自撰（可留空）" />
+          <label>书籍
+            <select id="bookFilter">
+              <option value="">全部书籍 / 单篇</option>
+            </select>
           </label>
-          <label class="check">
-            <input type="checkbox" id="force" />
-            已有音频也强制重做
-          </label>
+          <button type="button" class="linkish" id="btnResetFilters" hidden>重置筛选</button>
         </div>
-      </details>
-      <p class="status" id="uploadStatus" role="status"></p>
-    </section>
-
-    <section class="panel" aria-labelledby="tasks-title">
-      <div class="panel-head">
-        <h2 id="tasks-title">最近任务</h2>
-        <div class="job-tools">
-          <span class="muted" id="jobHint"></span>
-          <button type="button" class="linkish" id="btnZipAll" title="把当前 IP 已产出的全部音频打包成 zip">打包下载全部音频</button>
-          <button type="button" class="linkish" id="btnMergeAll" title="把当前 IP 已产出的音频按顺序合并为单个 MP3">合并为单个 MP3</button>
-        </div>
-      </div>
-      <div class="job-filters" aria-label="任务筛选">
-        <label>状态
-          <select id="jobStatusFilter">
-            <option value="">全部状态</option>
-            <option value="queued">排队中</option>
-            <option value="running">合成中</option>
-            <option value="succeeded">已完成</option>
-            <option value="failed">失败</option>
-          </select>
-        </label>
-        <label>书籍
-          <select id="bookFilter">
-            <option value="">全部书籍 / 单篇</option>
-          </select>
-        </label>
-        <button type="button" class="linkish" id="btnResetFilters" hidden>重置筛选</button>
-      </div>
-      <div id="jobBox" class="empty">还没有任务</div>
-    </section>
+        <div id="jobBox" class="empty">还没有任务</div>
+      </section>
+    </div>
 
     <div class="player-dock" id="playerDock">
       <div class="player-title" id="playerTitle"></div>
       <audio id="player" controls></audio>
     </div>
   </main>
+  <script src="/auth.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
     let pollTimer = null;
@@ -508,7 +806,9 @@
       try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
       if (!res.ok) {
         const detail = data && data.detail != null ? data.detail : res.statusText;
-        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+        const traceId = (data && data.trace_id) || res.headers.get("X-Trace-Id") || "";
+        const msg = typeof detail === "string" ? detail : JSON.stringify(detail);
+        throw new Error(traceId ? `${msg} [traceId: ${traceId}]` : msg);
       }
       return data;
     }
@@ -539,8 +839,26 @@
 
     function jobsKey(jobs) {
       return jobs
-        .map((j) => [j.job_id, j.status, j.error || "", j.episode_id || ""].join(":"))
+        .map((j) => [
+          j.job_id,
+          j.status,
+          j.error || "",
+          j.episode_id || "",
+          j.retry_count || 0,
+          j.next_retry_at || "",
+        ].join(":"))
         .join("|");
+    }
+
+    function retrySuffix(j) {
+      if (j.status !== "queued" || !j.retry_count) return "";
+      let text = ` · 重试 ${j.retry_count}/${j.max_retries || 3}`;
+      const due = Date.parse(j.next_retry_at || "");
+      if (Number.isFinite(due)) {
+        const sec = Math.max(0, Math.ceil((due - Date.now()) / 1000));
+        if (sec > 0) text += ` · ${sec}s 后`;
+      }
+      return text;
     }
 
     function hasActive(jobs) {
@@ -579,6 +897,7 @@
     }
 
     async function boot() {
+      if (window.VipAuth && !(await window.VipAuth.ensure())) return;
       try {
         const health = await api("/api/health");
         const bits = [`v${health.version}`];
@@ -664,7 +983,10 @@
         const card = document.createElement("article");
         card.className = isNew ? "job enter" : "job";
         card.dataset.jobId = j.job_id;
-        const st = STATUS_LABEL[j.status] || j.status;
+        const st =
+          j.status === "queued" && j.retry_count
+            ? `重试排队 ${j.retry_count}/${j.max_retries || 3}`
+            : STATUS_LABEL[j.status] || j.status;
         const badgeClass =
           j.status === "succeeded" ? "ok"
             : j.status === "failed" ? "bad"
@@ -680,6 +1002,7 @@
         if (j.status === "running" || j.status === "queued") {
           const elapsed = elapsedLabel(j.started_at || j.created_at);
           if (elapsed) meta += ` · 已用 ${elapsed}`;
+          meta += retrySuffix(j);
         }
         top.querySelector(".job-meta").textContent = meta;
         top.querySelector(".badge").textContent = st;
@@ -756,7 +1079,7 @@
               if (!meta) return;
               const base = j.episode_id || j.job_id.slice(0, 8);
               const elapsed = elapsedLabel(j.started_at || j.created_at);
-              const next = elapsed ? `${base} · 已用 ${elapsed}` : base;
+              const next = (elapsed ? `${base} · 已用 ${elapsed}` : base) + retrySuffix(j);
               if (meta.textContent !== next) meta.textContent = next;
             });
           }
@@ -857,6 +1180,7 @@
           body: JSON.stringify({
             ip_id: j.ip_id,
             manuscript_path: j.manuscript_path,
+            book_id: j.book_id || null,
             voice_id: voice || null,
             reading_style: $("readingStyle").value || null,
             tts_provider: null,
@@ -1040,7 +1364,10 @@
       setStatus(kind === "zip" ? "正在打包全部音频…" : "正在合并为单个 MP3…");
       try {
         const endpoint = kind === "zip" ? "/api/audio/export.zip" : "/api/audio/merged.mp3";
-        const res = await fetch(`${endpoint}?ip_id=${encodeURIComponent(ip)}`);
+        const book = $("bookFilter") ? $("bookFilter").value : "";
+        const params = new URLSearchParams({ ip_id: ip });
+        if (book) params.set("book_id", book);
+        const res = await fetch(`${endpoint}?${params.toString()}`);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
           throw new Error(

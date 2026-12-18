@@ -7,6 +7,16 @@ from pydantic import BaseModel, Field
 from app.models.domain import EPISODE_STATUSES, EpisodeStatus
 
 
+class AuthStatusResponse(BaseModel):
+    auth_required: bool = False
+    authenticated: bool = True
+    login_configured: bool = False
+
+
+class AuthLoginRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=512)
+
+
 class JobCounts(BaseModel):
     queued: int = 0
     running: int = 0
@@ -17,7 +27,7 @@ class JobCounts(BaseModel):
 class HealthResponse(BaseModel):
     status: str = "ok"
     version: str
-    tts_provider: str
+    tts_provider: str = ""
     jobs: JobCounts = Field(default_factory=JobCounts)
     ffmpeg_available: bool = False
     breath_enabled: bool = False
@@ -47,6 +57,9 @@ class ProduceRequest(BaseModel):
     )
     default_rights_source: str | None = Field(
         default=None, description="文稿无 rights 时默认 source"
+    )
+    book_id: str | None = Field(
+        default=None, description="所属书籍 ID（重试章节时用于关联任务；空则自动推断）"
     )
 
 
@@ -130,6 +143,7 @@ class ProduceResponse(BaseModel):
 class ProduceJobAccepted(BaseModel):
     job_id: str
     status: Literal["queued"] = "queued"
+    trace_id: str = ""
 
 
 class JobStatusResponse(BaseModel):
@@ -140,6 +154,8 @@ class JobStatusResponse(BaseModel):
     voice_id: str = ""
     reading_style: str = ""
     book_id: str = ""
+    default_rights_kind: str = ""
+    default_rights_source: str = ""
     status: Literal["queued", "running", "succeeded", "failed"]
     error: str = ""
     episode_id: str = ""
@@ -151,10 +167,27 @@ class JobStatusResponse(BaseModel):
     updated_at: str = ""
     started_at: str = ""
     finished_at: str = ""
+    trace_id: str = ""
+    retry_count: int = 0
+    max_retries: int = 3
+    next_retry_at: str = ""
+
+
+class JobSummary(BaseModel):
+    queued: int = 0
+    running: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    retrying: int = 0
+    total: int = 0
 
 
 class JobListResponse(BaseModel):
     jobs: list[JobStatusResponse] = Field(default_factory=list)
+    total: int = 0
+    offset: int = 0
+    limit: int = 50
+    summary: JobSummary = Field(default_factory=JobSummary)
 
 
 class BookEnqueueRequest(BaseModel):

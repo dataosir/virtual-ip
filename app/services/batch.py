@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.config import EXPORT_DIR
+from app.security import PathSecurityError, validate_ip_id
 from app.services.jobs import enqueue_produce
 from app.services.manuscript_loader import load_manuscript
 from app.store import job_store
@@ -33,6 +34,10 @@ def expected_audio_exists(
     default_rights_source: str | None = None,
 ) -> tuple[str, Path | None]:
     """返回 (episode_id, 已存在的音频路径或 None)。"""
+    try:
+        ip_id = validate_ip_id(ip_id)
+    except PathSecurityError as exc:
+        raise ValueError(str(exc)) from exc
     ms = load_manuscript(
         manuscript_path,
         default_rights_kind=default_rights_kind,
@@ -65,6 +70,10 @@ def enqueue_batch(
     default_rights_source: str | None = None,
     book_id: str | None = None,
 ) -> dict[str, Any]:
+    try:
+        ip_id = validate_ip_id(ip_id)
+    except PathSecurityError as exc:
+        raise ValueError(str(exc)) from exc
     paths: list[Path] = []
     if manuscript_paths:
         paths.extend(manuscript_paths)

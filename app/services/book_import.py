@@ -17,12 +17,16 @@ from typing import Any, ClassVar
 
 from app import config as app_config
 from app.config import ALLOWED_RIGHTS
+from app.security import PathSecurityError, validate_book_id, validate_ip_id
 from app.services.batch import enqueue_batch
 from app.store import job_store
 
 MAX_BOOK_BYTES = 30 * 1024 * 1024
 _MAX_CHAPTERS = 2000
 _MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024
+_MAX_ZIP_ENTRIES = 5000
+_MAX_ZIP_TOTAL_BYTES = 128 * 1024 * 1024
+_MAX_ZIP_RATIO = 200
 
 _TEXT_SUFFIXES = {".txt", ".text"}
 _MARKDOWN_SUFFIXES = {".md", ".markdown"}
@@ -297,18 +301,54 @@ def _safe_xml_root(raw: bytes) -> ET.Element:
         raise BookImportError("XML 解析失败") from exc
 
 
+def _open_zip(data: bytes, label: str) -> zipfile.ZipFile:
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise BookImportError(f"{label} 文件损坏或不是合法 zip") from exc
+    infos = zf.infolist()
+    if len(infos) > _MAX_ZIP_ENTRIES:
+        zf.close()
+        raise BookImportError(f"{label} 压缩包条目过多（上限 {_MAX_ZIP_ENTRIES}）")
+    total = 0
+    for info in infos:
+        if info.file_size > _MAX_ZIP_ENTRY_BYTES:
+            zf.close()
+            raise BookImportError(f"{label} 内部文件过大: {info.filename}")
+        if (
+            info.file_size > 1024 * 1024
+            and info.compress_size > 0
+            and info.file_size / info.compress_size > _MAX_ZIP_RATIO
+        ):
+            zf.close()
+            raise BookImportError(f"{label} 压缩比异常，已拒绝解压: {info.filename}")
+        total += max(0, int(info.file_size))
+        if total > _MAX_ZIP_TOTAL_BYTES:
+            zf.close()
+            raise BookImportError(
+                f"{label} 解压后总体积过大（上限 {_MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MB）"
+            )
+    return zf
+
+
 def _zip_read(zf: zipfile.ZipFile, name: str) -> bytes:
     info = zf.getinfo(name)
     if info.file_size > _MAX_ZIP_ENTRY_BYTES:
         raise BookImportError(f"EPUB/DOCX 内部文件过大: {name}")
-    return zf.read(name)
+    if (
+        info.file_size > 1024 * 1024
+        and info.compress_size > 0
+        and info.file_size / info.compress_size > _MAX_ZIP_RATIO
+    ):
+        raise BookImportError(f"EPUB/DOCX 压缩比异常: {name}")
+    try:
+        return zf.read(name)
+    except (zipfile.BadZipFile, RuntimeError, OSError) as exc:
+        raise BookImportError("EPUB/DOCX 内部文件读取失败") from exc
 
 
 def _extract_epub(data: bytes, fallback_title: str) -> tuple[str, str]:
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
-        raise BookImportError("EPUB 文件损坏或不是合法 zip") from exc
+    zf = _open_zip(data, "EPUB")
     with zf:
         names = set(zf.namelist())
         opf_path = ""
@@ -403,10 +443,7 @@ def _docx_heading_level(style: str) -> int:
 
 
 def _extract_docx(data: bytes) -> str:
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile as exc:
-        raise BookImportError("DOCX 文件损坏或不是合法 zip") from exc
+    zf = _open_zip(data, "DOCX")
     with zf:
         if "word/document.xml" not in zf.namelist():
             raise BookImportError("DOCX 缺少 word/document.xml")
@@ -483,11 +520,12 @@ def _books_root() -> Path:
 
 
 def _book_dir(ip_id: str, book_id: str) -> Path:
-    if not ip_id or not _BOOK_ID_RE.match(ip_id):
-        raise BookImportError("非法 ip_id")
-    if not book_id or not _BOOK_ID_RE.match(book_id) or ".." in book_id:
-        raise BookImportError("非法 book_id")
-    return _books_root() / ip_id / book_id
+    try:
+        safe_ip = validate_ip_id(ip_id)
+        safe_book = validate_book_id(book_id)
+    except PathSecurityError as exc:
+        raise BookImportError(str(exc)) from exc
+    return _books_root() / safe_ip / safe_book
 
 
 def save_book(
@@ -573,60 +611,279 @@ def load_book(ip_id: str, book_id: str) -> dict[str, Any]:
     return data
 
 
-def _job_counts(jobs: list[dict[str, Any]]) -> dict[str, int]:
-    counts = {"queued": 0, "running": 0, "succeeded": 0, "failed": 0}
+def _manifest_paths(meta: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    for ch in meta.get("chapters") or []:
+        raw = str(ch.get("manuscript_path") or "")
+        if not raw:
+            continue
+        paths.append(raw)
+        resolved = str(Path(raw).resolve())
+        if resolved != raw:
+            paths.append(resolved)
+    return paths
+
+
+def _expected_audio_path(ip_id: str, chapter: dict[str, Any]) -> Path | None:
+    episode_id = str(chapter.get("episode_id") or "")
+    manuscript = str(chapter.get("manuscript_path") or "")
+    if not episode_id or not manuscript:
+        return None
+    out = app_config.EXPORT_DIR / ip_id / episode_id
+    stem = Path(manuscript).stem
+    for suffix in (".mp3", ".wav", ".m4a"):
+        candidate = out / f"{stem}{suffix}"
+        if candidate.is_file():
+            return candidate
+    for suffix in (".mp3", ".wav", ".m4a"):
+        legacy = out / f"episode{suffix}"
+        if legacy.is_file():
+            return legacy
+    return None
+
+
+def _repair_payload(
+    chapter: dict[str, Any], audio_path: Path
+) -> dict[str, str]:
+    export_dir = audio_path.parent
+    guide = export_dir / "netease-upload.md"
+    return {
+        "episode_id": str(chapter.get("episode_id") or ""),
+        "title": str(chapter.get("title") or chapter.get("episode_id") or ""),
+        "audio_path": str(audio_path),
+        "export_dir": str(export_dir),
+        "upload_guide_path": str(guide) if guide.is_file() else "",
+    }
+
+
+def _group_jobs(jobs: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for job in jobs:
-        status = job.get("status") or ""
+        grouped.setdefault(str(job.get("manuscript_path") or ""), []).append(job)
+    return grouped
+
+
+def _chapter_jobs(
+    groups: dict[str, list[dict[str, Any]]], chapter: dict[str, Any]
+) -> list[dict[str, Any]]:
+    raw = str(chapter.get("manuscript_path") or "")
+    jobs = groups.get(raw)
+    if jobs:
+        return jobs
+    resolved = str(Path(raw).resolve()) if raw else ""
+    if resolved and resolved != raw:
+        return groups.get(resolved) or []
+    return []
+
+
+def _reconcile_book_jobs(
+    ip_id: str, book_id: str, meta: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, int]]:
+    """校正任务状态与实际音频文件，并把遗漏 book_id 的任务补关联到书籍。"""
+    stats = {"relinked_jobs": 0, "repaired_jobs": 0, "demoted_jobs": 0}
+    stats["relinked_jobs"] = job_store.link_jobs_to_book(
+        ip_id=ip_id,
+        book_id=book_id,
+        manuscript_paths=_manifest_paths(meta),
+    )
+    jobs = job_store.list_jobs(ip_id=ip_id, book_id=book_id, limit=1000)
+    groups = _group_jobs(jobs)
+    mutated = False
+
+    for ch in meta.get("chapters") or []:
+        ch_jobs = _chapter_jobs(groups, ch)
+        expected = _expected_audio_path(ip_id, ch)
+        has_active = any(
+            j.get("status") in ("queued", "running") for j in ch_jobs
+        )
+        has_real_success = False
+
+        for job in ch_jobs:
+            if job.get("status") != "succeeded":
+                continue
+            raw = str(job.get("audio_path") or "")
+            if raw and Path(raw).is_file():
+                has_real_success = True
+                continue
+            if expected is not None:
+                job_store.mark_succeeded(job["id"], **_repair_payload(ch, expected))
+                stats["repaired_jobs"] += 1
+                has_real_success = True
+            else:
+                job_store.mark_audio_missing_failed(job["id"], raw)
+                stats["demoted_jobs"] += 1
+            mutated = True
+
+        if not has_active and not has_real_success and expected is not None and ch_jobs:
+            latest = ch_jobs[0]
+            job_store.mark_succeeded(latest["id"], **_repair_payload(ch, expected))
+            stats["repaired_jobs"] += 1
+            mutated = True
+
+    if mutated:
+        jobs = job_store.list_jobs(ip_id=ip_id, book_id=book_id, limit=1000)
+        groups = _group_jobs(jobs)
+    return jobs, groups, stats
+
+
+def _chapter_views(
+    ip_id: str,
+    meta: dict[str, Any],
+    groups: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    views: list[dict[str, Any]] = []
+    for ch in meta.get("chapters") or []:
+        ch_jobs = _chapter_jobs(groups, ch)
+        active = next(
+            (j for j in ch_jobs if j.get("status") in ("queued", "running")),
+            None,
+        )
+        succeeded = next(
+            (
+                j
+                for j in ch_jobs
+                if j.get("status") == "succeeded"
+                and j.get("audio_path")
+                and Path(str(j["audio_path"])).is_file()
+            ),
+            None,
+        )
+        expected = _expected_audio_path(ip_id, ch)
+        latest = ch_jobs[0] if ch_jobs else None
+
+        if active is not None:
+            audio_path = str(succeeded.get("audio_path") or "") if succeeded else ""
+            export_dir = str(succeeded.get("export_dir") or "") if succeeded else ""
+            view = {
+                "status": str(active.get("status") or "queued"),
+                "job_id": str(active.get("id") or ""),
+                "audio_path": audio_path,
+                "export_dir": export_dir,
+                "error": str(active.get("error") or ""),
+                "retry_count": int(active.get("retry_count") or 0),
+                "max_retries": int(
+                    active["max_retries"]
+                    if active.get("max_retries") is not None
+                    else 3
+                ),
+                "next_retry_at": str(active.get("next_retry_at") or ""),
+                "trace_id": str(active.get("trace_id") or ""),
+            }
+        elif succeeded is not None:
+            view = {
+                "status": "succeeded",
+                "job_id": str(succeeded.get("id") or ""),
+                "audio_path": str(succeeded.get("audio_path") or ""),
+                "export_dir": str(succeeded.get("export_dir") or ""),
+                "error": "",
+                "retry_count": int(succeeded.get("retry_count") or 0),
+                "max_retries": int(
+                    succeeded["max_retries"]
+                    if succeeded.get("max_retries") is not None
+                    else 3
+                ),
+                "next_retry_at": "",
+                "trace_id": str(succeeded.get("trace_id") or ""),
+            }
+        elif expected is not None:
+            view = {
+                "status": "succeeded",
+                "job_id": str(latest.get("id") or "") if latest else "",
+                "audio_path": str(expected),
+                "export_dir": str(expected.parent),
+                "error": "",
+                "retry_count": int((latest or {}).get("retry_count") or 0),
+                "max_retries": int((latest or {}).get("max_retries") or 3),
+                "next_retry_at": "",
+                "trace_id": str((latest or {}).get("trace_id") or ""),
+            }
+        elif latest is not None:
+            error = str(latest.get("error") or "")
+            if not error and latest.get("status") == "succeeded":
+                error = "音频文件不存在（状态已校正，请重试）"
+            view = {
+                "status": "failed",
+                "job_id": str(latest.get("id") or ""),
+                "audio_path": "",
+                "export_dir": "",
+                "error": error,
+                "retry_count": int(latest.get("retry_count") or 0),
+                "max_retries": int(
+                    latest["max_retries"]
+                    if latest.get("max_retries") is not None
+                    else 3
+                ),
+                "next_retry_at": "",
+                "trace_id": str(latest.get("trace_id") or ""),
+            }
+        else:
+            view = {
+                "status": "pending",
+                "job_id": "",
+                "audio_path": "",
+                "export_dir": "",
+                "error": "",
+                "retry_count": 0,
+                "max_retries": 3,
+                "next_retry_at": "",
+                "trace_id": "",
+            }
+        views.append({**ch, **view})
+    return views
+
+
+def _book_detail_with_stats(
+    ip_id: str, book_id: str
+) -> tuple[dict[str, Any], dict[str, int]]:
+    meta = load_book(ip_id, book_id)
+    _, groups, stats = _reconcile_book_jobs(ip_id, book_id, meta)
+    chapters_view = _chapter_views(ip_id, meta, groups)
+    counts = {
+        "queued": 0,
+        "running": 0,
+        "succeeded": 0,
+        "failed": 0,
+        "pending": 0,
+    }
+    for ch in chapters_view:
+        status = str(ch.get("status") or "pending")
         if status in counts:
             counts[status] += 1
-    return counts
-
-
-def book_detail(ip_id: str, book_id: str) -> dict[str, Any]:
-    meta = load_book(ip_id, book_id)
-    jobs = job_store.list_jobs(ip_id=ip_id, book_id=book_id, limit=1000)
-    latest: dict[str, dict[str, Any]] = {}
-    for job in jobs:
-        latest.setdefault(job["manuscript_path"], job)
-
-    chapters_view: list[dict[str, Any]] = []
-    counted_jobs: list[dict[str, Any]] = []
-    for ch in meta.get("chapters") or []:
-        job = latest.get(ch.get("manuscript_path") or "")
-        status = job["status"] if job else "pending"
-        if job:
-            counted_jobs.append(job)
-        chapters_view.append(
-            {
-                **ch,
-                "status": status,
-                "job_id": job["id"] if job else "",
-                "audio_path": (job or {}).get("audio_path") or "",
-                "export_dir": (job or {}).get("export_dir") or "",
-                "error": (job or {}).get("error") or "",
-            }
-        )
-    counts = _job_counts(counted_jobs)
     total = len(chapters_view)
-    pending = max(0, total - len(counted_jobs))
     summary = {
-        **counts,
-        "pending": pending,
+        "queued": counts["queued"],
+        "running": counts["running"],
+        "succeeded": counts["succeeded"],
+        "failed": counts["failed"],
+        "pending": counts["pending"],
         "total": total,
-        "done": counts["succeeded"] + counts["failed"] + counts["queued"] + counts["running"],
+        "done": counts["queued"] + counts["running"] + counts["succeeded"] + counts["failed"],
     }
     return {
         **meta,
         "chapters": chapters_view,
         "jobs": summary,
-    }
+    }, stats
+
+
+def book_detail(ip_id: str, book_id: str) -> dict[str, Any]:
+    detail, _ = _book_detail_with_stats(ip_id, book_id)
+    return detail
 
 
 def list_books(ip_id: str | None = None) -> list[dict[str, Any]]:
+    if ip_id is not None:
+        try:
+            ip_id = validate_ip_id(ip_id)
+        except PathSecurityError as exc:
+            raise BookImportError(str(exc)) from exc
     root = _books_root()
     if not root.is_dir():
         return []
-    ip_dirs = [root / ip_id] if ip_id else [p for p in root.iterdir() if p.is_dir()]
+    if ip_id is not None:
+        ip_dirs = [root / ip_id]
+    else:
+        ip_dirs = [p for p in root.iterdir() if p.is_dir()]
     books: list[dict[str, Any]] = []
     for ip_dir in ip_dirs:
         if not ip_dir.is_dir() or not _BOOK_ID_RE.match(ip_dir.name):
@@ -635,27 +892,27 @@ def list_books(ip_id: str | None = None) -> list[dict[str, Any]]:
             if not book_dir.is_dir() or not (book_dir / "book.json").is_file():
                 continue
             try:
-                meta = load_book(ip_dir.name, book_dir.name)
+                detail, _ = _book_detail_with_stats(ip_dir.name, book_dir.name)
             except (FileNotFoundError, BookImportError):
                 continue
-            jobs = job_store.list_jobs(
-                ip_id=ip_dir.name, book_id=book_dir.name, limit=1000
-            )
-            counts = _job_counts(jobs)
-            total = int(meta.get("chapter_count") or len(meta.get("chapters") or []))
+            total = int(detail.get("chapter_count") or len(detail.get("chapters") or []))
+            jobs_summary = detail.get("jobs") or {}
             books.append(
                 {
-                    "book_id": meta.get("book_id") or book_dir.name,
-                    "ip_id": meta.get("ip_id") or ip_dir.name,
-                    "title": meta.get("title") or "",
-                    "source_filename": meta.get("source_filename") or "",
-                    "source_format": meta.get("source_format") or "",
+                    "book_id": detail.get("book_id") or book_dir.name,
+                    "ip_id": detail.get("ip_id") or ip_dir.name,
+                    "title": detail.get("title") or "",
+                    "source_filename": detail.get("source_filename") or "",
+                    "source_format": detail.get("source_format") or "",
                     "chapter_count": total,
-                    "created_at": meta.get("created_at") or "",
-                    "rights": meta.get("rights") or {},
+                    "created_at": detail.get("created_at") or "",
+                    "rights": detail.get("rights") or {},
                     "jobs": {
-                        **counts,
-                        "pending": max(0, total - len({j["manuscript_path"] for j in jobs})),
+                        "queued": int(jobs_summary.get("queued") or 0),
+                        "running": int(jobs_summary.get("running") or 0),
+                        "succeeded": int(jobs_summary.get("succeeded") or 0),
+                        "failed": int(jobs_summary.get("failed") or 0),
+                        "pending": int(jobs_summary.get("pending") or 0),
                         "total": total,
                     },
                 }
@@ -680,6 +937,11 @@ def enqueue_book(
         if ch.get("manuscript_path")
     ]
     rights = meta.get("rights") or {}
+    job_store.link_jobs_to_book(
+        ip_id=ip_id,
+        book_id=book_id,
+        manuscript_paths=_manifest_paths(meta),
+    )
     result = enqueue_batch(
         ip_id=ip_id,
         manuscript_paths=paths,
@@ -693,3 +955,77 @@ def enqueue_book(
     )
     result["book_id"] = book_id
     return result
+
+
+def infer_book_id(*, ip_id: str, manuscript_path: str) -> str:
+    """从文稿路径或历史任务推断所属书籍。"""
+    try:
+        ip_id = validate_ip_id(ip_id)
+    except PathSecurityError as exc:
+        raise BookImportError(str(exc)) from exc
+    raw = str(manuscript_path or "")
+    if not raw:
+        return ""
+    candidates = [raw]
+    try:
+        resolved = str(Path(raw).resolve())
+    except OSError:
+        resolved = raw
+    if resolved not in candidates:
+        candidates.append(resolved)
+    books_root = _books_root()
+    for candidate in candidates:
+        try:
+            rel = Path(candidate).resolve().relative_to(books_root.resolve() / ip_id)
+        except (OSError, ValueError):
+            continue
+        parts = rel.parts
+        if (
+            len(parts) >= 2
+            and _BOOK_ID_RE.match(parts[0])
+            and (books_root / ip_id / parts[0] / "book.json").is_file()
+        ):
+            return parts[0]
+    for candidate in candidates:
+        found = job_store.latest_book_id(ip_id=ip_id, manuscript_path=candidate)
+        if found:
+            return found
+    return ""
+
+
+def recheck_and_retry_book(
+    *,
+    ip_id: str,
+    book_id: str,
+    tts_provider: str | None = None,
+    voice_id: str | None = None,
+    reading_style: str | None = None,
+) -> dict[str, Any]:
+    """重新核对书籍任务与音频，只把仍无音频的失败章节重新入队。"""
+    meta = load_book(ip_id, book_id)
+    detail, stats = _book_detail_with_stats(ip_id, book_id)
+    failed_paths = [
+        Path(str(ch["manuscript_path"]))
+        for ch in detail.get("chapters") or []
+        if ch.get("status") == "failed" and ch.get("manuscript_path")
+    ]
+    rights = meta.get("rights") or {}
+    batch = enqueue_batch(
+        ip_id=ip_id,
+        manuscript_paths=failed_paths,
+        tts_provider=tts_provider,
+        voice_id=voice_id,
+        reading_style=reading_style,
+        force=False,
+        default_rights_kind=rights.get("kind"),
+        default_rights_source=rights.get("source"),
+        book_id=book_id,
+    )
+    return {
+        **batch,
+        "ok": True,
+        "book_id": book_id,
+        "chapter_count": len(detail.get("chapters") or []),
+        "failed_detected": len(failed_paths),
+        "reconciled": stats,
+    }

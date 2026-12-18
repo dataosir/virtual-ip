@@ -76,8 +76,9 @@ def test_fail_stale_running(db: Path):
     assert claimed is not None
     assert claimed["status"] == "running"
     # 伪造很久以前的 started_at
-    from app.store.episode_store import DB_PATH
     import sqlite3
+
+    from app.store.episode_store import DB_PATH
 
     with sqlite3.connect(DB_PATH) as conn:
         conn.execute(
@@ -93,7 +94,21 @@ def test_fail_stale_running(db: Path):
     assert "中断" in row["error"]
 
 
-def test_enqueue_and_fail(db: Path, monkeypatch: pytest.MonkeyPatch):
+def _make_due(job_id: str) -> None:
+    import sqlite3
+
+    from app.store.episode_store import DB_PATH
+
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            "UPDATE produce_jobs SET next_retry_at='' WHERE id=?", (job_id,)
+        )
+        conn.commit()
+
+
+def test_enqueue_and_fail_retries_then_final_fail(
+    db: Path, monkeypatch: pytest.MonkeyPatch
+):
     def boom(**kwargs):
         raise PipelineError("权利未通过")
 
@@ -107,7 +122,33 @@ def test_enqueue_and_fail(db: Path, monkeypatch: pytest.MonkeyPatch):
     jobs_mod._run_job(claimed)
     row = job_store.get_job(job["id"])
     assert row is not None
+    assert row["status"] == "queued"
+    assert row["retry_count"] == 1
+    assert row["next_retry_at"]
+    assert "权利" in row["error"]
+    # 延迟未到不可领取
+    assert job_store.claim_next() is None
+
+    for expected_retry in (2, 3):
+        _make_due(job["id"])
+        claimed = job_store.claim_next()
+        assert claimed is not None
+        jobs_mod._run_job(claimed)
+        row = job_store.get_job(job["id"])
+        assert row is not None
+        assert row["status"] == "queued"
+        assert row["retry_count"] == expected_retry
+
+    # 第 4 次失败（已重试 3 次）→ 最终失败
+    _make_due(job["id"])
+    claimed = job_store.claim_next()
+    assert claimed is not None
+    jobs_mod._run_job(claimed)
+    row = job_store.get_job(job["id"])
+    assert row is not None
     assert row["status"] == "failed"
+    assert row["retry_count"] == 3
+    assert row["next_retry_at"] == ""
     assert "权利" in row["error"]
 
 

@@ -1,13 +1,18 @@
 # HTTP / CLI 契约
 
 > 版本：**0.5.0+**（工厂页上传 / 批量 / 按文件名命名）。CLI / HTTP / MCP 字段同构。  
-> 默认基址：`http://127.0.0.1:8091`
+> 默认基址：`http://127.0.0.1:8091`  
+> 访问鉴权：配置 `API_AUTH_TOKEN` 后，除公开接口外的 `/api/*` 需带 `X-API-Key` / `Authorization: Bearer` 或先登录获得会话 Cookie。
 
 ## 1. HTTP
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `GET` | `/api/health` | `jobs` · `voices` · `reading_presets` · `tts_providers` · `tts`（active/fallback/cosyvoice） |
+| `GET` | `/tasks` | 任务管理页（全部任务摘要、分页、筛选、基础信息与重试入口） |
+| `GET` | `/api/auth/status` | 鉴权状态（是否启用 / 当前是否已登录） |
+| `POST` | `/api/auth/login` | 令牌换取 `HttpOnly` 会话 Cookie（`{token}`） |
+| `POST` | `/api/auth/logout` | 清除会话 Cookie |
+| `GET` | `/api/health` | 公开仅返回 `status/version`；已登录/未启用鉴权时返回 `jobs` · `voices` · `reading_presets` · `tts_providers` · `tts`（安全配置态，无内部地址/路径、不探活） |
 | `GET` | `/api/ips` | IP id 列表 |
 | `GET` | `/api/statuses` | 状态枚举 + 合法迁移表 |
 | `GET` | `/api/episodes?ip_id=&status=` | 列表 |
@@ -20,25 +25,36 @@
 | `POST` | `/api/books/split-preview` | 上传整本（TXT/MD/EPUB/DOCX）预览自动拆章结果，不落盘 |
 | `POST` | `/api/books/import` | 整本导入：自动拆章落盘 + 可选批量入队 |
 | `GET` | `/api/books?ip_id=` | 已导入书籍列表（含任务进度汇总） |
-| `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径 |
+| `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径（自动校对磁盘音频与任务状态） |
 | `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
+| `POST` | `/api/books/{ip_id}/{book_id}/retry-failed` | 复查并仅重试确实无音频的失败章节，自动保留 `book_id`/`trace_id` 关联 |
 | `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json` |
-| `GET` | `/api/audio/export.zip?ip_id=&book_id=` | 批量打包某 IP（或指定书籍）已产出的全部音频 zip（含 `manifest.json`） |
-| `GET` | `/api/audio/merged.mp3?ip_id=&book_id=` | 用 ffmpeg 按顺序把已产出音频合并成单个 MP3 |
+| `GET` | `/api/audio/export.zip?ip_id=&book_id=` | 批量打包某 IP（或指定书籍）已产出的全部音频 zip（含 `manifest.json`）；文件名默认取书籍/文稿标题 |
+| `GET` | `/api/audio/merged.mp3?ip_id=&book_id=` | 用 ffmpeg 按顺序把已产出音频合并成单个 MP3；文件名默认取书籍/文稿标题 |
 | `POST` | `/api/uploads` | multipart 上传文稿（.md/.txt 直入；.epub 自动拆章走整本流程），可选入队 |
 | `POST` | `/api/compose` | JSON 粘贴文本 → 落盘文稿并异步入队（工厂页口述） |
 | `POST` | `/api/preview` | 合成前短片试听（截断正文，默认 edge，返回 mp3，不入队） |
 | `POST` | `/api/produce` | **同步**产出一集（CLI / MCP） |
 | `POST` | `/api/jobs/produce` | **异步**投递一集 |
 | `POST` | `/api/jobs/produce-batch` | 目录/路径列表批量入队（已有音频默认跳过） |
-| `GET` | `/api/jobs?status=&ip_id=&book_id=&limit=` | 任务列表（支持按状态 / IP / 书籍筛选） |
+| `GET` | `/api/jobs?status=&ip_id=&book_id=&limit=&offset=` | 任务列表（状态 / IP / 书籍筛选 + 分页 + 状态摘要） |
 | `GET` | `/api/jobs/{job_id}` | 查询任务状态 |
 
-音频命名：与源文稿 **stem** 相同（如 `ch03-夜雨.mp3`），不再固定 `episode.mp3`。
+音频命名：与源文稿 **stem** 相同（如 `ch03-夜雨.mp3`），不再固定 `episode.mp3`。  
+打包/合并下载文件名：优先取 `book_id` 对应书名，其次单篇文稿标题（同书多章自动归一到书名），最后回退为 IP id；工厂页会按当前书籍筛选传入 `book_id`。
+
+### 安全与访问控制（P0）
+
+- **鉴权开关**：`API_AUTH_TOKEN` 非空自动开启；`API_AUTH_REQUIRED=1` 且未配令牌时受保护接口返回 503（失败关闭）。`ENABLE_DOCS=0` 关闭 `/docs`、`/redoc`、`/openapi.json`。规划见 `LOGIN_CENTER_PLAN.md`。
+- **凭证**：脚本用 `X-API-Key` 或 `Authorization: Bearer <token>`；浏览器 `POST /api/auth/login` 后下发 `HttpOnly; SameSite=Lax` 的 HMAC 会话 Cookie（写请求校验 `Origin/Referer` 与 `Host` 一致，登录失败按 IP 限速 10 次/5 分钟）。
+- **公开接口**：`/api/health`（未登录仅 `status/version`）、`/api/auth/status|login|logout`。
+- **路径边界**：`manuscript_path` / `manuscript_dir` 必须落在 `sample-content/`、`UPLOAD_DIR`（或 `MANUSCRIPT_EXTRA_ROOTS`）解析后的真实路径内，拒绝 `..`、绝对路径越界与符号链接逃逸；`ip_id`、`episode_id`、`book_id` 均做严格格式校验。
+- **上传/ZIP 限制**：单次上传最多 `MAX_UPLOAD_FILES` 个文件、总大小 ≤ `MAX_UPLOAD_TOTAL_MB`，单文件 ≤ 30 MB；EPUB/DOCX 限制 zip 条目数（5000）、单条解压大小（20 MB）、解压总量（128 MB）与压缩比（>200 倍拒绝）。
+- **响应头**：统一加 `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`、CSP。`traceId` 仍通过 `X-Trace-Id` 与错误体返回。
 
 ### Book import（整本导入）
 
-支持 `.txt` / `.md` / `.markdown` / `.epub` / `.docx`，≤ 30 MB。自动拆章规则：
+支持 `.txt` / `.md` / `.markdown` / `.epub` / `.docx`，≤ 30 MB（EPUB/DOCX 另有 zip 条目数/解压总量/压缩比限制）。自动拆章规则：
 
 - EPUB：按 OPF spine 文档 + 标题切分（最可靠）
 - DOCX：按 `Heading 1..6` 样式切分
@@ -66,6 +82,14 @@ curl -OJ http://127.0.0.1:8091/api/books/demo-reader/<book_id>/export.zip
 `rights_kind` 仅接受 `original` / `public_domain` / `licensed`；章节文稿落在 `data/uploads/books/<ip>/<book_id>/`。  
 可用 `GET /api/episodes/{ip_id}/{episode_id}/audio` 逐章试听；相同章节重复入队会跳过 `audio_exists` 或 `job_pending`。
 
+状态校对：读取书籍详情 / 列表时会核对磁盘音频与任务记录——成功但音频缺失的任务降级为失败；存在音频但任务仍失败的记录自动修复为成功并补上 `audio_path`；遗漏 `book_id` 的历史任务自动补关联。`retry-failed` 只入队校对后仍失败的章节：
+
+```bash
+curl -X POST http://127.0.0.1:8091/api/books/demo-reader/<book_id>/retry-failed \
+  -H 'Content-Type: application/json' -d '{"tts_provider":"edge"}'
+# 返回 failed_detected / reconciled{relinked_jobs,repaired_jobs,demoted_jobs} / queued / book
+```
+
 ### Bulk download / merge（批量下载与合并单文件）
 
 不用逐集点「下载」：按 `ip_id` 一次性取走该 IP 下所有已产出的音频，或带 `book_id` 只取某本书的章节音频。
@@ -85,7 +109,7 @@ curl -OJ "http://127.0.0.1:8091/api/audio/merged.mp3?ip_id=demo-reader&book_id=<
 - zip 里音频文件名与源文稿 stem 一致，重名时自动加 `episode_id` 前缀；`manifest.json` 记录每集 `episode_id` / `title` / `file` / `bytes`。
 - 合并走 ffmpeg concat filter，统一重采样为 44.1kHz 立体声 MP3（128kbps），章节头尾直接衔接。
 - 没有任何已产出音频 → **404**；本机缺少 ffmpeg 合并时 → **400**。
-- 工厂页「最近任务」右上角有「打包下载全部音频」「合并为单个 MP3」两个按钮，作用于当前选中的 IP。
+- 工厂页「最近任务」右上角有「打包下载全部音频」「合并为单个 MP3」两个按钮，作用于当前选中的 IP；若「书籍」筛选选中某本书，则只打包/合并该书并默认以书名命名文件。
 
 ### Compose（粘贴文本）
 
@@ -142,14 +166,31 @@ POST /api/jobs/produce
   "reading_style": "warm_friend"
 }
 
-→ { "job_id": "…", "status": "queued" }
+→ { "job_id": "…", "status": "queued", "trace_id": "…" }
 
 GET /api/jobs/{job_id}
 → status: queued | running | succeeded | failed
 ```
 
 进程内单 worker 串行执行；成功时含 `episode_id` / `audio_path`；失败时含 `error`。  
+`book_id` 可选（重试章节时保留书籍关联；缺省会按文稿路径/历史任务自动推断）。  
+失败自动重试：最多重试 **3** 次（`JOB_MAX_RETRIES`），每次指数退避 + 区间随机抖动（默认 `JOB_RETRY_BASE_SECONDS=15`、`JOB_RETRY_MAX_SECONDS=300`，即约 15–30s / 30–60s / 60–120s），期间任务回到 `queued` 并带 `retry_count` / `next_retry_at` / 上次 `error`；超过 3 次仍失败才最终置为 `failed`。  
 `GET /api/health` 的 `jobs` 为各状态计数；`reading_presets` 为工厂页可选朗读风格。
+
+### Task management（任务管理页）
+
+页面入口：工厂页右上角「任务管理 →」或直接访问 `GET /tasks`。展示全部 IP 的任务，支持：
+
+- 摘要卡片：全部 / 排队中 / 重试中 / 合成中 / 已完成 / 失败；
+- 筛选：IP、状态、书籍、每页条数；分页（20 / 50 / 100 条/页）；
+- 任务卡片基础信息：任务 ID、`trace_id`、IP、书籍、TTS 引擎/音色/风格、重试进度与下次重试时间、创建/开始/结束/更新时间、文稿/音频路径、错误信息；
+- 操作：成功任务试听/下载/打包，失败任务「重新入队」（保留 `book_id` 与生成参数）。
+
+对应接口 `GET /api/jobs` 返回 `jobs` 列表及分页/摘要字段：`total`（当前筛选总数）、`offset`、`limit`、`summary`（`queued` / `running` / `succeeded` / `failed` / `retrying` / `total`，其中摘要按 IP/书籍范围统计、不受 `status` 筛选影响）。
+
+### TraceId（全链路排查）
+
+所有 HTTP 请求都会分配 traceId：优先沿用请求头 `X-Trace-Id`（或 `X-Request-Id`），否则自动生成；响应头统一返回 `X-Trace-Id`，错误 JSON 附带 `trace_id`，日志格式包含 `[trace=…]`。入队任务会保存创建请求的 `trace_id`，后台合成/重试日志沿用同一 traceId，可在 `GET /api/jobs/{job_id}` 中查看。
 
 ### Status
 

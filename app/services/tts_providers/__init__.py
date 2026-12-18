@@ -43,17 +43,14 @@ def resolve_provider_chain(name: str | None = None) -> list[TtsProvider]:
 
 
 def provider_status() -> dict:
-    """供 health：配置态，不强制远程探活。"""
+    """供 health：只返回安全配置态（不暴露内部地址/路径，也不做远程探活）。"""
     from app.config import (
-        COSYVOICE_REF_WAV,
         COSYVOICE_URL,
-        QWEN_TTS_BASE_URL,
         QWEN_TTS_MODEL,
         QWEN_TTS_VOICE,
         QWEN_VOICE_PREFIX,
         QWEN_VOICE_TARGET_MODEL,
     )
-    from app.services.tts_providers.cosyvoice import probe_reachable
 
     cosy = _REGISTRY["cosyvoice"]
     assert isinstance(cosy, CosyVoiceProvider)
@@ -67,7 +64,6 @@ def provider_status() -> dict:
         "available": {n: p.available() for n, p in _REGISTRY.items()},
         "qwen": {
             "api_key_configured": qwen.available(),
-            "base_url": QWEN_TTS_BASE_URL,
             "model": QWEN_TTS_MODEL,
             "voice": QWEN_TTS_VOICE,
             "voice_target_model": QWEN_VOICE_TARGET_MODEL,
@@ -75,10 +71,8 @@ def provider_status() -> dict:
         },
         "cosyvoice": {
             "url_configured": url_ok,
-            "ref_wav": str(ref) if ref else (COSYVOICE_REF_WAV or None),
             "ref_ready": bool(ref),
             "configured": bool(cosy.available()),
-            "reachable": probe_reachable() if url_ok else False,
         },
     }
 

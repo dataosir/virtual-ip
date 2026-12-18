@@ -43,3 +43,5 @@
 | [`tech/PROSODY.md`](tech/PROSODY.md) | 停顿 / 拟真人与 TODO |
 | [`tech/TTS_PROVIDERS.md`](tech/TTS_PROVIDERS.md) | 可插拔 TTS（edge / CosyVoice sidecar） |
 | [`tech/KB_INTEGRATION.md`](tech/KB_INTEGRATION.md) | × enterprise-kb 整合规划 |
+| [`tech/LOGIN_CENTER_PLAN.md`](tech/LOGIN_CENTER_PLAN.md) | 统一登录中心 / 心跳防刷规划 |
+| [`tech/AUDIO_BILLING_PLAN.md`](tech/AUDIO_BILLING_PLAN.md) | 音频合成计费规划 |

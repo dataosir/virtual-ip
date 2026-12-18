@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from app.services.book_import import book_detail
-from app.store import job_store
 from app.store.episode_store import list_episodes
 
 
@@ -25,17 +24,9 @@ def collect_audio_items(
     items: list[dict[str, Any]] = []
     if book_id:
         detail = book_detail(ip_id, book_id)
-        succeeded: dict[str, str] = {}
-        for job in job_store.list_jobs(ip_id=ip_id, book_id=book_id, limit=1000):
-            manuscript = str(job.get("manuscript_path") or "")
-            if not manuscript or manuscript in succeeded:
-                continue
-            if job.get("status") == "succeeded" and job.get("audio_path"):
-                succeeded[manuscript] = str(job["audio_path"])
         for ch in detail.get("chapters") or []:
             episode_id = str(ch.get("episode_id") or "")
-            manuscript = str(ch.get("manuscript_path") or "")
-            raw = succeeded.get(manuscript) or ch.get("audio_path") or ""
+            raw = str(ch.get("audio_path") or "")
             if not raw:
                 continue
             path = Path(raw)

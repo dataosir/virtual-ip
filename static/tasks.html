@@ -1,0 +1,1076 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f5f7" />
+  <title>任务管理 · virtual-ip</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --ink: #1d1d1f;
+      --muted: #6e6e73;
+      --tertiary: #86868b;
+      --line: rgba(0, 0, 0, 0.08);
+      --line-strong: rgba(0, 0, 0, 0.14);
+      --bg: #f5f5f7;
+      --surface: rgba(255, 255, 255, 0.78);
+      --surface-solid: #ffffff;
+      --fill: rgba(118, 118, 128, 0.12);
+      --fill-hover: rgba(118, 118, 128, 0.18);
+      --accent: #0071e3;
+      --accent-hover: #0077ed;
+      --accent-soft: rgba(0, 113, 227, 0.1);
+      --accent-soft-hover: rgba(0, 113, 227, 0.16);
+      --ok: #248a3d;
+      --ok-soft: rgba(52, 199, 89, 0.14);
+      --warn: #d70015;
+      --warn-soft: rgba(255, 59, 48, 0.12);
+      --radius: 22px;
+      --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 30px rgba(0, 0, 0, 0.06);
+      --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.14);
+      --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%236e6e73' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --ink: #f5f5f7;
+        --muted: #a1a1a6;
+        --tertiary: #8e8e93;
+        --line: rgba(255, 255, 255, 0.1);
+        --line-strong: rgba(255, 255, 255, 0.18);
+        --bg: #000000;
+        --surface: rgba(28, 28, 30, 0.78);
+        --surface-solid: #1c1c1e;
+        --fill: rgba(118, 118, 128, 0.24);
+        --fill-hover: rgba(118, 118, 128, 0.34);
+        --accent: #0a84ff;
+        --accent-hover: #409cff;
+        --accent-soft: rgba(10, 132, 255, 0.18);
+        --accent-soft-hover: rgba(10, 132, 255, 0.26);
+        --ok: #30d158;
+        --ok-soft: rgba(48, 209, 88, 0.16);
+        --warn: #ff453a;
+        --warn-soft: rgba(255, 69, 58, 0.16);
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 30px rgba(0, 0, 0, 0.35);
+        --shadow-float: 0 16px 48px rgba(0, 0, 0, 0.55);
+        --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='none' stroke='%23a1a1a6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      color: var(--ink);
+      background:
+        radial-gradient(60rem 32rem at 12% -10%, rgba(0, 113, 227, 0.12), transparent 60%),
+        radial-gradient(46rem 28rem at 100% 0%, rgba(175, 82, 222, 0.08), transparent 55%),
+        var(--bg);
+      background-attachment: fixed;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display",
+        "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+    main {
+      width: min(100% - 2rem, 76rem);
+      margin: 0 auto;
+      padding: clamp(1.5rem, 4vw, 3.25rem) 0 max(6rem, calc(env(safe-area-inset-bottom) + 5rem));
+    }
+    .hero {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem 1.5rem;
+      flex-wrap: wrap;
+      margin-bottom: clamp(1.25rem, 3vw, 2rem);
+      padding: 0 0.25rem;
+    }
+    .hero-copy { min-width: 0; }
+    .hero-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+    .eyebrow {
+      display: inline-block;
+      margin-bottom: 0.45rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }
+    .brand {
+      margin: 0;
+      font-size: clamp(2.1rem, 5.5vw, 3rem);
+      font-weight: 700;
+      letter-spacing: -0.045em;
+      line-height: 1.06;
+      color: var(--ink);
+    }
+    .lead {
+      margin: 0.55rem 0 0;
+      max-width: 34rem;
+      color: var(--muted);
+      font-size: clamp(0.92rem, 1.6vw, 1.02rem);
+    }
+    .conn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      margin: 0;
+      padding: 0.4rem 0.8rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--surface);
+      backdrop-filter: blur(18px) saturate(180%);
+      -webkit-backdrop-filter: blur(18px) saturate(180%);
+      font-size: 0.78rem;
+      color: var(--muted);
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .conn::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      background: #34c759;
+      box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.16);
+    }
+    .conn.bad { color: var(--warn); }
+    .conn.bad::before {
+      background: var(--warn);
+      box-shadow: 0 0 0 3px var(--warn-soft);
+    }
+    .conn:empty { display: none; }
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.46rem 0.9rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 0.82rem;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background 0.15s ease, transform 0.12s ease;
+    }
+    .nav-link:hover { background: var(--accent-soft-hover); }
+    .nav-link:active { transform: scale(0.97); }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      padding: 0.9rem 1rem;
+      min-width: 0;
+    }
+    .stat-label {
+      display: block;
+      color: var(--muted);
+      font-size: 0.76rem;
+      font-weight: 500;
+      margin-bottom: 0.25rem;
+    }
+    .stat-value {
+      display: block;
+      font-size: 1.55rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat.ok .stat-value { color: var(--ok); }
+    .stat.bad .stat-value { color: var(--warn); }
+    .stat.accent .stat-value { color: var(--accent); }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      padding: 1.05rem;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem 0.9rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.75rem;
+      padding: 0 0.15rem;
+    }
+    .panel-title {
+      display: flex;
+      align-items: baseline;
+      gap: 0.55rem;
+      min-width: 0;
+    }
+    .panel-head h2 {
+      margin: 0;
+      font-size: 1.02rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+    .panel-head .muted { color: var(--tertiary); font-size: 0.78rem; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem 0.75rem;
+      align-items: center;
+      padding: 0.55rem 0.7rem;
+      margin-bottom: 0.85rem;
+      border-radius: 14px;
+      background: var(--fill);
+    }
+    .toolbar label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--muted);
+      flex: 0 1 auto;
+      min-width: 0;
+    }
+    select {
+      font: inherit;
+      font-size: 0.82rem;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      background-color: var(--surface-solid);
+      border-radius: 9px;
+      padding: 0.38rem 1.8rem 0.38rem 0.65rem;
+      width: auto;
+      max-width: 16rem;
+      appearance: none;
+      background-image: var(--chevron);
+      background-repeat: no-repeat;
+      background-position: right 0.6rem center;
+      background-size: 12px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    select:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    button.linkish, button.pill {
+      appearance: none;
+      border: none;
+      background: transparent;
+      cursor: pointer;
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--accent);
+      padding: 0.35rem 0.6rem;
+      border-radius: 999px;
+      transition: background 0.15s ease;
+    }
+    button.linkish:hover:not(:disabled), button.pill:hover:not(:disabled) {
+      background: var(--accent-soft);
+    }
+    button.linkish:disabled, button.pill:disabled { opacity: 0.4; cursor: not-allowed; }
+    .toolbar .spacer { margin-left: auto; }
+    .toolbar button.pill {
+      border: 1px solid var(--line);
+      background: var(--surface-solid);
+      color: var(--ink);
+      padding: 0.38rem 0.8rem;
+    }
+    .toolbar button.pill:hover:not(:disabled) {
+      border-color: rgba(0, 113, 227, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .page-status {
+      min-height: 1.15rem;
+      margin: 0 0 0.65rem;
+      font-size: 0.84rem;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    .page-status:empty { display: none; }
+    .page-status.err { color: var(--warn); }
+
+    .job-list { display: flex; flex-direction: column; gap: 0.7rem; }
+    .job {
+      background: var(--surface-solid);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 0.9rem 1rem;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .job:hover {
+      border-color: var(--line-strong);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+    }
+    .job-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+    .job-name {
+      font-weight: 600;
+      font-size: 0.94rem;
+      letter-spacing: -0.01em;
+      word-break: break-all;
+    }
+    .job-sub {
+      color: var(--tertiary);
+      font-size: 0.76rem;
+      margin-top: 0.18rem;
+      font-variant-numeric: tabular-nums;
+      word-break: break-all;
+    }
+    .badge {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.32rem;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.22rem 0.6rem;
+      border-radius: 999px;
+      background: var(--fill);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .badge.ok { background: var(--ok-soft); color: var(--ok); }
+    .badge.bad { background: var(--warn-soft); color: var(--warn); }
+    .badge.run { background: var(--accent-soft); color: var(--accent); }
+    .badge.run::before {
+      content: "";
+      width: 0.38rem;
+      height: 0.38rem;
+      border-radius: 50%;
+      background: currentColor;
+      animation: pulse 1.4s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1); }
+    }
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+      gap: 0.55rem 0.9rem;
+      margin-top: 0.75rem;
+      padding-top: 0.7rem;
+      border-top: 1px solid var(--line);
+    }
+    .info-item { min-width: 0; }
+    .info-label {
+      display: block;
+      color: var(--tertiary);
+      font-size: 0.7rem;
+      font-weight: 500;
+      letter-spacing: 0.02em;
+      margin-bottom: 0.1rem;
+    }
+    .info-value {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--ink);
+      word-break: break-word;
+      line-height: 1.45;
+    }
+    .info-value.mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.75rem;
+      color: var(--muted);
+    }
+    .info-value.dim { color: var(--tertiary); }
+    .job-err {
+      margin-top: 0.65rem;
+      padding: 0.55rem 0.7rem;
+      border-radius: 10px;
+      background: var(--warn-soft);
+      font-size: 0.8rem;
+      color: var(--warn);
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .job-ops {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.7rem;
+    }
+    .job-ops a, .job-ops button {
+      display: inline-flex;
+      align-items: center;
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--accent);
+      text-decoration: none;
+      border: none;
+      cursor: pointer;
+      padding: 0.34rem 0.72rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      transition: background 0.15s ease;
+    }
+    .job-ops a:hover, .job-ops button:hover { background: var(--accent-soft-hover); }
+    .empty {
+      text-align: center;
+      color: var(--tertiary);
+      font-size: 0.88rem;
+      padding: 2.75rem 1rem;
+      border: 1px dashed var(--line-strong);
+      border-radius: 16px;
+    }
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      margin-top: 1rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 0.8rem;
+    }
+    .pager-controls { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .pager-controls button {
+      border: 1px solid var(--line);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 0.38rem 0.8rem;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .pager-controls button:hover:not(:disabled) {
+      border-color: rgba(0, 113, 227, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .pager-controls button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    .player-dock {
+      position: sticky;
+      bottom: max(0.85rem, env(safe-area-inset-bottom));
+      z-index: 20;
+      margin-top: 1.15rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      box-shadow: var(--shadow-float);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      padding: 0.8rem 1rem;
+      display: none;
+    }
+    .player-dock.on { display: block; }
+    .player-title {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: var(--muted);
+      margin-bottom: 0.45rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .player-title::before {
+      content: "";
+      flex: 0 0 auto;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    audio {
+      width: 100%;
+      height: 2.4rem;
+      border-radius: 999px;
+      accent-color: var(--accent);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .badge.run::before { animation: none; }
+    }
+    @media (max-width: 720px) {
+      .toolbar label { flex: 1 1 calc(50% - 0.5rem); }
+      .toolbar label select { flex: 1; width: 100%; max-width: none; }
+      .toolbar .spacer { margin-left: 0; }
+    }
+    @media (max-width: 640px) {
+      main {
+        width: min(100% - 1.5rem, 76rem);
+        padding-top: 1.35rem;
+      }
+      .hero {
+        align-items: flex-start;
+        margin-bottom: 1.15rem;
+      }
+      .hero-side {
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .brand { font-size: clamp(2rem, 10vw, 2.5rem); }
+      .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+      .stat { padding: 0.8rem 0.9rem; border-radius: 16px; }
+      .panel { padding: 0.85rem; border-radius: 20px; }
+      .panel-head { align-items: flex-start; }
+      .job { padding: 0.85rem 0.9rem; border-radius: 14px; }
+      .toolbar label { flex: 1 1 100%; }
+      .toolbar .spacer { width: 100%; }
+      .toolbar button.pill { flex: 1 1 auto; }
+      .info-grid { grid-template-columns: 1fr; }
+      .player-dock { border-radius: 18px; padding: 0.7rem 0.85rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="hero">
+      <div class="hero-copy">
+        <span class="eyebrow">Task Center</span>
+        <h1 class="brand">任务管理</h1>
+        <p class="lead">集中查看全部合成任务、状态摘要、重试进度与 traceId 等基础信息。</p>
+      </div>
+      <div class="hero-side">
+        <a class="nav-link" href="/">← 返回工厂页</a>
+        <p class="conn" id="conn"></p>
+      </div>
+    </header>
+
+    <section class="summary-grid" aria-label="任务摘要">
+      <div class="stat">
+        <span class="stat-label">全部任务</span>
+        <span class="stat-value" id="statTotal">—</span>
+      </div>
+      <div class="stat">
+        <span class="stat-label">排队中</span>
+        <span class="stat-value" id="statQueued">—</span>
+      </div>
+      <div class="stat accent">
+        <span class="stat-label">重试中</span>
+        <span class="stat-value" id="statRetrying">—</span>
+      </div>
+      <div class="stat accent">
+        <span class="stat-label">合成中</span>
+        <span class="stat-value" id="statRunning">—</span>
+      </div>
+      <div class="stat ok">
+        <span class="stat-label">已完成</span>
+        <span class="stat-value" id="statSucceeded">—</span>
+      </div>
+      <div class="stat bad">
+        <span class="stat-label">失败</span>
+        <span class="stat-value" id="statFailed">—</span>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="all-tasks-title">
+      <div class="panel-head">
+        <div class="panel-title">
+          <h2 id="all-tasks-title">全部任务</h2>
+          <span class="muted" id="listHint"></span>
+        </div>
+        <button type="button" class="pill" id="btnRefresh">刷新</button>
+      </div>
+      <div class="toolbar" aria-label="任务筛选">
+        <label>IP
+          <select id="fIp"><option value="">全部 IP</option></select>
+        </label>
+        <label>状态
+          <select id="fStatus">
+            <option value="">全部状态</option>
+            <option value="queued">排队中</option>
+            <option value="running">合成中</option>
+            <option value="succeeded">已完成</option>
+            <option value="failed">失败</option>
+          </select>
+        </label>
+        <label>书籍
+          <select id="fBook"><option value="">全部书籍 / 单篇</option></select>
+        </label>
+        <label>每页
+          <select id="fLimit">
+            <option value="20">20 条</option>
+            <option value="50">50 条</option>
+            <option value="100">100 条</option>
+          </select>
+        </label>
+        <span class="spacer"></span>
+        <button type="button" class="pill" id="btnReset">重置筛选</button>
+      </div>
+      <p class="page-status" id="pageStatus" role="status"></p>
+      <div id="jobBox" class="empty">正在加载任务…</div>
+      <div class="pager">
+        <span id="pageInfo"></span>
+        <div class="pager-controls">
+          <button type="button" id="btnPrev">上一页</button>
+          <button type="button" id="btnNext">下一页</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="player-dock" id="playerDock">
+      <div class="player-title" id="playerTitle"></div>
+      <audio id="player" controls></audio>
+    </div>
+  </main>
+  <script src="/auth.js"></script>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const STATUS_LABEL = {
+      queued: "排队中",
+      running: "合成中",
+      succeeded: "完成",
+      failed: "失败",
+    };
+    const state = {
+      status: "",
+      ip: "",
+      book: "",
+      offset: 0,
+      limit: 20,
+      total: 0,
+    };
+    let loading = false;
+    let pendingReload = false;
+    let pollTimer = null;
+    let seq = 0;
+
+    async function api(path, opts = {}) {
+      const res = await fetch(path, opts);
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch { data = { detail: text }; }
+      if (!res.ok) {
+        const detail = data && data.detail != null ? data.detail : res.statusText;
+        const traceId = (data && data.trace_id) || res.headers.get("X-Trace-Id") || "";
+        const msg = typeof detail === "string" ? detail : JSON.stringify(detail);
+        throw new Error(traceId ? `${msg} [traceId: ${traceId}]` : msg);
+      }
+      return data;
+    }
+
+    function fileBase(path) {
+      if (!path) return "—";
+      const parts = String(path).split(/[/\\]/);
+      return parts[parts.length - 1] || path;
+    }
+
+    function shortError(err) {
+      const s = String(err || "").trim();
+      if (!s) return "";
+      return s.length > 360 ? s.slice(0, 360) + "…" : s;
+    }
+
+    function fmtTime(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (!Number.isFinite(d.getTime())) return String(iso);
+      return d.toLocaleString("zh-CN", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      });
+    }
+
+    function elapsedLabel(iso) {
+      if (!iso) return "";
+      const t = Date.parse(iso);
+      if (!Number.isFinite(t)) return "";
+      const sec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+      if (sec < 60) return `${sec}s`;
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m < 60) return s ? `${m}分${s}秒` : `${m}分钟`;
+      const h = Math.floor(m / 60);
+      const mm = m % 60;
+      return mm ? `${h}小时${mm}分` : `${h}小时`;
+    }
+
+    function retrySuffix(j) {
+      if (j.status !== "queued" || !j.retry_count) return "";
+      let text = `重试 ${j.retry_count}/${j.max_retries || 3}`;
+      if (j.next_retry_at) text += ` · 下次 ${fmtTime(j.next_retry_at)}`;
+      return text;
+    }
+
+    function setStatus(msg, isErr = false) {
+      const el = $("pageStatus");
+      el.textContent = msg || "";
+      el.className = isErr ? "page-status err" : "page-status";
+    }
+
+    function setConn(msg, bad = false) {
+      const el = $("conn");
+      el.textContent = msg || "";
+      el.className = bad ? "conn bad" : "conn";
+    }
+
+    function updateSummary(summary) {
+      const s = summary || {};
+      $("statTotal").textContent = String(s.total || 0);
+      $("statQueued").textContent = String(s.queued || 0);
+      $("statRetrying").textContent = String(s.retrying || 0);
+      $("statRunning").textContent = String(s.running || 0);
+      $("statSucceeded").textContent = String(s.succeeded || 0);
+      $("statFailed").textContent = String(s.failed || 0);
+    }
+
+    function addInfo(grid, label, value, { mono = false, dim = false, title = "" } = {}) {
+      const item = document.createElement("div");
+      item.className = "info-item";
+      const lab = document.createElement("span");
+      lab.className = "info-label";
+      lab.textContent = label;
+      const val = document.createElement("span");
+      val.className = "info-value" + (mono ? " mono" : "") + (dim ? " dim" : "");
+      val.textContent = value || "—";
+      if (title || value) val.title = title || value || "";
+      item.append(lab, val);
+      grid.appendChild(item);
+    }
+
+    function playEpisode(ipId, episodeId, title) {
+      const dock = $("playerDock");
+      dock.classList.add("on");
+      $("playerTitle").textContent = title || episodeId;
+      const player = $("player");
+      player.src = `/api/episodes/${encodeURIComponent(ipId)}/${encodeURIComponent(episodeId)}/audio`;
+      player.play().catch(() => {});
+    }
+
+    async function retryJob(j) {
+      setStatus("正在重新入队…");
+      try {
+        await api("/api/jobs/produce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip_id: j.ip_id,
+            manuscript_path: j.manuscript_path,
+            book_id: j.book_id || null,
+            tts_provider: j.tts_provider || null,
+            voice_id: j.voice_id || null,
+            reading_style: j.reading_style || null,
+            default_rights_kind: j.default_rights_kind || null,
+            default_rights_source: j.default_rights_source || null,
+          }),
+        });
+        setStatus("已重新入队");
+        await loadJobs({ quiet: true });
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      }
+    }
+
+    function renderJobs(jobs) {
+      const box = $("jobBox");
+      if (!jobs.length) {
+        box.className = "empty";
+        box.textContent = "没有符合条件的任务";
+        return;
+      }
+      const list = document.createElement("div");
+      list.className = "job-list";
+      jobs.forEach((j) => {
+        const card = document.createElement("article");
+        card.className = "job";
+
+        const top = document.createElement("div");
+        top.className = "job-top";
+        const titleWrap = document.createElement("div");
+        const name = document.createElement("div");
+        name.className = "job-name";
+        name.textContent = fileBase(j.manuscript_path);
+        const sub = document.createElement("div");
+        sub.className = "job-sub";
+        const bits = [
+          j.job_id ? j.job_id.slice(0, 8) : "",
+          j.ip_id || "",
+          j.book_id ? `书籍 ${j.book_id}` : "单篇",
+        ].filter(Boolean);
+        if (j.status === "running" || j.status === "queued") {
+          const elapsed = elapsedLabel(j.started_at || j.created_at);
+          if (elapsed) bits.push(`已用 ${elapsed}`);
+        }
+        sub.textContent = bits.join(" · ");
+        titleWrap.append(name, sub);
+
+        const st = document.createElement("span");
+        const badgeClass =
+          j.status === "succeeded" ? "ok"
+            : j.status === "failed" ? "bad"
+            : j.status === "running" ? "run"
+            : j.status === "queued" && j.retry_count ? "run" : "";
+        st.className = "badge " + badgeClass;
+        st.textContent =
+          j.status === "queued" && j.retry_count
+            ? `重试排队 ${j.retry_count}/${j.max_retries || 3}`
+            : STATUS_LABEL[j.status] || j.status;
+        top.append(titleWrap, st);
+        card.appendChild(top);
+
+        const grid = document.createElement("div");
+        grid.className = "info-grid";
+        addInfo(grid, "任务 ID", j.job_id, { mono: true });
+        addInfo(grid, "TraceId", j.trace_id || "—", { mono: true });
+        addInfo(grid, "IP", j.ip_id);
+        addInfo(grid, "书籍", j.book_id || "单篇");
+        addInfo(grid, "TTS 引擎", j.tts_provider || "默认");
+        addInfo(grid, "音色", j.voice_id || "默认");
+        addInfo(grid, "朗读风格", j.reading_style || "默认");
+        addInfo(
+          grid,
+          "重试进度",
+          `${j.retry_count || 0}/${j.max_retries == null ? 3 : j.max_retries}` +
+            (j.next_retry_at ? ` · 下次 ${fmtTime(j.next_retry_at)}` : ""),
+        );
+        addInfo(grid, "创建时间", fmtTime(j.created_at));
+        addInfo(grid, "开始时间", fmtTime(j.started_at));
+        addInfo(grid, "结束时间", fmtTime(j.finished_at));
+        addInfo(grid, "最近更新", fmtTime(j.updated_at));
+        addInfo(grid, "文稿路径", j.manuscript_path || "—", { mono: true });
+        if (j.episode_id || j.title) {
+          addInfo(grid, "成品", [j.episode_id, j.title].filter(Boolean).join(" · "));
+        }
+        if (j.audio_path) {
+          addInfo(grid, "音频路径", j.audio_path, { mono: true });
+        }
+        if (j.export_dir) {
+          addInfo(grid, "导出目录", j.export_dir, { mono: true });
+        }
+        card.appendChild(grid);
+
+        if (j.error) {
+          const err = document.createElement("div");
+          err.className = "job-err";
+          err.textContent = shortError(j.error);
+          card.appendChild(err);
+        }
+
+        if ((j.status === "succeeded" && j.episode_id) || j.status === "failed") {
+          const ops = document.createElement("div");
+          ops.className = "job-ops";
+          if (j.status === "succeeded" && j.episode_id) {
+            const listen = document.createElement("button");
+            listen.type = "button";
+            listen.textContent = "试听";
+            listen.onclick = () => playEpisode(j.ip_id, j.episode_id, j.title || fileBase(j.manuscript_path));
+            const dl = document.createElement("a");
+            dl.href = `/api/episodes/${encodeURIComponent(j.ip_id)}/${encodeURIComponent(j.episode_id)}/audio?download=1`;
+            dl.textContent = "下载";
+            const zip = document.createElement("a");
+            zip.href = `/api/episodes/${encodeURIComponent(j.ip_id)}/${encodeURIComponent(j.episode_id)}/export.zip`;
+            zip.textContent = "打包";
+            ops.append(listen, dl, zip);
+          } else {
+            const retry = document.createElement("button");
+            retry.type = "button";
+            retry.textContent = "重新入队";
+            retry.onclick = () => retryJob(j);
+            ops.append(retry);
+          }
+          card.appendChild(ops);
+        }
+        list.appendChild(card);
+      });
+      box.className = "";
+      box.replaceChildren(list);
+    }
+
+    function renderPager(rows) {
+      const total = state.total;
+      const start = total ? state.offset + 1 : 0;
+      const end = total ? Math.min(state.offset + rows.length, total) : 0;
+      $("listHint").textContent = total ? `第 ${start}–${end} 条 / 共 ${total} 条` : "";
+      const pages = Math.max(1, Math.ceil(total / state.limit));
+      const page = Math.min(pages, Math.floor(state.offset / state.limit) + 1);
+      $("pageInfo").textContent = total ? `第 ${page} / ${pages} 页` : "暂无数据";
+      $("btnPrev").disabled = state.offset <= 0;
+      $("btnNext").disabled = state.offset + state.limit >= total;
+    }
+
+    function queryString() {
+      const params = new URLSearchParams();
+      if (state.status) params.set("status", state.status);
+      if (state.ip) params.set("ip_id", state.ip);
+      if (state.book) params.set("book_id", state.book);
+      params.set("limit", String(state.limit));
+      params.set("offset", String(state.offset));
+      return params.toString();
+    }
+
+    async function loadJobs({ quiet = false } = {}) {
+      if (loading) {
+        pendingReload = true;
+        return;
+      }
+      loading = true;
+      const my = ++seq;
+      try {
+        const data = await api("/api/jobs?" + queryString());
+        if (my !== seq) return;
+        const rows = data.jobs || [];
+        state.total = Number(data.total || 0);
+        updateSummary(data.summary);
+        renderJobs(rows);
+        renderPager(rows);
+        setConn("已连接");
+        if (!quiet) setStatus("");
+      } catch (e) {
+        if (my === seq) {
+          setConn("连接失败", true);
+          if (!quiet) setStatus(String(e.message || e), true);
+        }
+      } finally {
+        loading = false;
+        if (pendingReload) {
+          pendingReload = false;
+          loadJobs({ quiet: true });
+        }
+      }
+    }
+
+    async function loadIps() {
+      try {
+        const data = await api("/api/ips");
+        const sel = $("fIp");
+        const current = state.ip;
+        sel.replaceChildren(new Option("全部 IP", ""));
+        (data.ips || []).forEach((ip) => sel.appendChild(new Option(ip, ip)));
+        sel.value = current;
+        if (sel.value !== current) {
+          state.ip = "";
+          sel.value = "";
+        }
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      }
+    }
+
+    async function loadBooks() {
+      const sel = $("fBook");
+      const current = state.book;
+      try {
+        const qs = state.ip ? `?ip_id=${encodeURIComponent(state.ip)}` : "";
+        const data = await api("/api/books" + qs);
+        const books = data.books || [];
+        sel.replaceChildren(new Option("全部书籍 / 单篇", ""));
+        books.forEach((b) => {
+          const counts = b.jobs || {};
+          const done = (counts.succeeded || 0) + (counts.failed || 0) + (counts.running || 0) + (counts.queued || 0);
+          const total = counts.total || b.chapter_count || 0;
+          const title = b.title || b.source_filename || b.book_id;
+          const label = `${title}（${b.ip_id || ""} ${done}/${total}）`;
+          sel.appendChild(new Option(label, b.book_id));
+        });
+        if (current && [...sel.options].some((o) => o.value === current)) {
+          sel.value = current;
+        } else {
+          state.book = "";
+          sel.value = "";
+        }
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      }
+    }
+
+    async function onFilterChange() {
+      state.status = $("fStatus").value;
+      state.ip = $("fIp").value;
+      state.book = $("fBook").value;
+      state.limit = Number($("fLimit").value) || 20;
+      state.offset = 0;
+      await loadJobs();
+    }
+
+    async function onIpChange() {
+      state.ip = $("fIp").value;
+      state.book = "";
+      state.offset = 0;
+      await loadBooks();
+      await loadJobs();
+    }
+
+    function startPoll() {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (!document.hidden) loadJobs({ quiet: true });
+      }, 4000);
+    }
+
+    $("fStatus").addEventListener("change", onFilterChange);
+    $("fBook").addEventListener("change", onFilterChange);
+    $("fLimit").addEventListener("change", onFilterChange);
+    $("fIp").addEventListener("change", onIpChange);
+    $("btnRefresh").addEventListener("click", () => loadJobs());
+    $("btnReset").addEventListener("click", async () => {
+      $("fStatus").value = "";
+      $("fIp").value = "";
+      $("fLimit").value = "20";
+      state.status = "";
+      state.ip = "";
+      state.book = "";
+      state.limit = 20;
+      state.offset = 0;
+      await loadBooks();
+      await loadJobs();
+      setStatus("已重置筛选");
+    });
+    $("btnPrev").addEventListener("click", () => {
+      state.offset = Math.max(0, state.offset - state.limit);
+      loadJobs();
+    });
+    $("btnNext").addEventListener("click", () => {
+      if (state.offset + state.limit < state.total) {
+        state.offset += state.limit;
+        loadJobs();
+      }
+    });
+
+    (async function init() {
+      if (window.VipAuth && !(await window.VipAuth.ensure())) return;
+      await loadIps();
+      await loadBooks();
+      await loadJobs();
+      startPoll();
+    })();
+  </script>
+</body>
+</html>

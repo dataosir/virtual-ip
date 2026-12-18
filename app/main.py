@@ -7,22 +7,56 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import app.config as app_config
 from app import __version__
+from app.auth import (
+    auth_middleware,
+    auth_required,
+    clear_login_failures,
+    is_authenticated_request,
+    login_allowed,
+    make_session_value,
+    record_login_failure,
+    verify_login_token,
+)
 from app.config import (
+    API_AUTH_COOKIE_NAME,
+    API_AUTH_COOKIE_SECURE,
+    API_AUTH_COOKIE_TTL_SECONDS,
     BASE_DIR,
+    ENABLE_DOCS,
+    MAX_UPLOAD_FILES,
+    MAX_UPLOAD_TOTAL_BYTES,
     QWEN_TTS_VOICE_CHOICES,
     QWEN_VOICE_POLL_INTERVAL_SEC,
     QWEN_VOICE_POLL_TIMEOUT_SEC,
+    SAMPLE_CONTENT_DIR,
     TTS_BREATH_ENABLED,
     TTS_PROVIDER,
     TTS_VOICE_CHOICES,
@@ -32,6 +66,8 @@ from app.config import (
 )
 from app.models.domain import EPISODE_STATUSES, EpisodeStatus
 from app.models.schemas import (
+    AuthLoginRequest,
+    AuthStatusResponse,
     BookEnqueueRequest,
     ComposeRequest,
     ComposeResponse,
@@ -42,6 +78,7 @@ from app.models.schemas import (
     JobCounts,
     JobListResponse,
     JobStatusResponse,
+    JobSummary,
     PreviewRequest,
     ProduceBatchRequest,
     ProduceBatchResponse,
@@ -57,6 +94,12 @@ from app.models.schemas import (
     StatusUpdateResponse,
     UploadResponse,
 )
+from app.security import (
+    PathSecurityError,
+    manuscript_roots,
+    resolve_path_within,
+    validate_ip_id,
+)
 from app.services.audio_bundle import (
     AudioBundleError,
     collect_audio_items,
@@ -69,8 +112,10 @@ from app.services.book_import import (
     BookImportError,
     book_detail,
     enqueue_book,
+    infer_book_id,
     list_books,
     load_book,
+    recheck_and_retry_book,
     save_book,
     split_book_bytes,
 )
@@ -93,13 +138,26 @@ from app.services.qwen_voices import (
     query_voice,
 )
 from app.services.rights_check import check_rights
-from app.services.tts_providers import list_provider_names, provider_status
 from app.services.status import ALLOWED_TRANSITIONS, StatusError
+from app.services.tts_providers import list_provider_names, provider_status
 from app.services.welcome import GUIDE_TEXT
 from app.store import job_store
 from app.store.episode_store import get_episode, list_episodes, update_status
+from app.trace import (
+    get_trace_id,
+    install_trace_logging,
+    new_trace_id,
+    normalize_trace_id,
+    reset_trace_id,
+    set_trace_id,
+)
 
-logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s %(name)s [trace=%(trace_id)s]: %(message)s",
+)
+install_trace_logging()
+logger = logging.getLogger(__name__)
 
 _SAFE_NAME = re.compile(r"^[\w.\-\u4e00-\u9fff]+$", re.UNICODE)
 
@@ -119,14 +177,103 @@ app = FastAPI(
     description="原创虚拟 IP 内容管线（读书优先 → 网易云导出包）",
     version=__version__,
     lifespan=lifespan,
+    docs_url="/docs" if ENABLE_DOCS else None,
+    redoc_url="/redoc" if ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if ENABLE_DOCS else None,
 )
+
+# 先注册鉴权，后注册 trace，使 trace 位于最外层
+app.middleware("http")(auth_middleware)
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' data: blob:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    ),
+}
+
+
+def _apply_security_headers(response: Response) -> None:
+    for key, value in _SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+
+
+@app.middleware("http")
+async def trace_id_middleware(request: Request, call_next):
+    raw = request.headers.get("x-trace-id") or request.headers.get("x-request-id")
+    tid = normalize_trace_id(raw) or new_trace_id()
+    token = set_trace_id(tid)
+    start = time.perf_counter()
+    status_code = 500
+    try:
+        response = await call_next(request)
+        status_code = response.status_code
+        response.headers["X-Trace-Id"] = tid
+        _apply_security_headers(response)
+        return response
+    except Exception:
+        logger.exception(
+            "request failed trace=%s %s %s", tid, request.method, request.url.path
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "服务器内部错误", "trace_id": tid},
+            headers={"X-Trace-Id": tid, **_SECURITY_HEADERS},
+        )
+    finally:
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        logger.info(
+            "%s %s -> %s %.1fms trace=%s",
+            request.method,
+            request.url.path,
+            status_code,
+            elapsed_ms,
+            tid,
+        )
+        reset_trace_id(token)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(
+    _: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    tid = get_trace_id()
+    headers = dict(exc.headers or {})
+    headers["X-Trace-Id"] = tid
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "trace_id": tid},
+        headers=headers,
+    )
 
 
 def _resolve_path(raw: str) -> Path:
-    path = Path(raw)
-    if not path.is_absolute():
-        path = BASE_DIR / path
-    return path
+    roots = [*manuscript_roots(), UPLOAD_DIR, SAMPLE_CONTENT_DIR, BASE_DIR / "sample-content"]
+    try:
+        return resolve_path_within(raw, roots, base_dir=BASE_DIR)
+    except PathSecurityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _require_ip(ip_id: str, *, status_code: int = 400) -> str:
+    try:
+        safe_id = validate_ip_id(ip_id)
+    except PathSecurityError as exc:
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    if safe_id not in list_ips():
+        raise HTTPException(status_code=status_code, detail=f"未知 IP: {safe_id}")
+    return safe_id
 
 
 def _episode_summary(row: dict) -> EpisodeSummary:
@@ -164,6 +311,8 @@ def _job_response(row: dict) -> JobStatusResponse:
         voice_id=row.get("voice_id") or "",
         reading_style=row.get("reading_style") or "",
         book_id=row.get("book_id") or "",
+        default_rights_kind=row.get("default_rights_kind") or "",
+        default_rights_source=row.get("default_rights_source") or "",
         status=row["status"],
         error=row.get("error") or "",
         episode_id=row.get("episode_id") or "",
@@ -175,6 +324,12 @@ def _job_response(row: dict) -> JobStatusResponse:
         updated_at=row.get("updated_at") or "",
         started_at=row.get("started_at") or "",
         finished_at=row.get("finished_at") or "",
+        trace_id=row.get("trace_id") or "",
+        retry_count=int(row.get("retry_count") or 0),
+        max_retries=int(
+            row["max_retries"] if row.get("max_retries") is not None else 3
+        ),
+        next_retry_at=row.get("next_retry_at") or "",
     )
 
 
@@ -239,7 +394,9 @@ def _write_compose_manuscript(
 
 
 @app.get("/api/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+def health(request: Request) -> HealthResponse:
+    if auth_required() and not is_authenticated_request(request):
+        return HealthResponse(status="ok", version=__version__)
     counts = job_store.count_by_status()
     return HealthResponse(
         status="ok",
@@ -256,6 +413,57 @@ def health() -> HealthResponse:
         reading_presets=list_presets(),
         tts_providers=list_provider_names(),
         tts=provider_status(),
+    )
+
+
+@app.get("/api/auth/status", response_model=AuthStatusResponse)
+def auth_status(request: Request) -> AuthStatusResponse:
+    return AuthStatusResponse(
+        auth_required=auth_required(),
+        authenticated=is_authenticated_request(request),
+        login_configured=bool(app_config.API_AUTH_TOKEN),
+    )
+
+
+@app.post("/api/auth/login", response_model=AuthStatusResponse)
+def auth_login(
+    req: AuthLoginRequest, request: Request, response: Response
+) -> AuthStatusResponse:
+    if not auth_required():
+        raise HTTPException(status_code=400, detail="未启用访问鉴权")
+    if not app_config.API_AUTH_TOKEN:
+        raise HTTPException(status_code=503, detail="服务未配置访问令牌")
+    if not login_allowed(request):
+        raise HTTPException(
+            status_code=429,
+            detail="登录尝试过于频繁，请稍后再试",
+            headers={"Retry-After": "300"},
+        )
+    if not verify_login_token(req.token):
+        record_login_failure(request)
+        raise HTTPException(status_code=401, detail="访问令牌无效")
+    clear_login_failures(request)
+    response.set_cookie(
+        key=API_AUTH_COOKIE_NAME,
+        value=make_session_value(),
+        max_age=API_AUTH_COOKIE_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=bool(API_AUTH_COOKIE_SECURE or request.url.scheme == "https"),
+        path="/",
+    )
+    return AuthStatusResponse(
+        auth_required=True, authenticated=True, login_configured=True
+    )
+
+
+@app.post("/api/auth/logout", response_model=AuthStatusResponse)
+def auth_logout(request: Request, response: Response) -> AuthStatusResponse:
+    response.delete_cookie(key=API_AUTH_COOKIE_NAME, path="/")
+    return AuthStatusResponse(
+        auth_required=auth_required(),
+        authenticated=not auth_required(),
+        login_configured=bool(app_config.API_AUTH_TOKEN),
     )
 
 
@@ -346,13 +554,51 @@ def _bundle_items(ip_id: str, book_id: str | None) -> list[dict]:
     return items
 
 
-def _bundle_safe_title(ip_id: str, book_id: str | None) -> str:
-    title = ip_id
+def _bundle_safe_title(
+    ip_id: str, book_id: str | None, items: list[dict] | None = None
+) -> str:
+    """打包/合并文件名默认取书籍标题，其次单篇文稿标题。"""
+    title = ""
     if book_id:
         try:
             title = str(load_book(ip_id, book_id).get("title") or book_id)
         except (FileNotFoundError, BookImportError):
             title = book_id
+    elif items:
+        titles = {str(it.get("title") or "").strip() for it in items}
+        titles.discard("")
+        if len(titles) == 1:
+            title = next(iter(titles))
+        else:
+            episode_to_book: dict[str, str] = {}
+            try:
+                summaries = list_books(ip_id=ip_id)
+            except Exception:
+                summaries = []
+            for summary in summaries:
+                bid = str(summary.get("book_id") or "")
+                if not bid:
+                    continue
+                try:
+                    meta = load_book(ip_id, bid)
+                except (FileNotFoundError, BookImportError):
+                    continue
+                book_title = str(meta.get("title") or summary.get("title") or bid)
+                for ch in meta.get("chapters") or []:
+                    ep = str(ch.get("episode_id") or "")
+                    if ep:
+                        episode_to_book.setdefault(ep, book_title)
+            matched = {
+                episode_to_book.get(str(it.get("episode_id") or "")) for it in items
+            }
+            if matched and None not in matched:
+                unique = {m for m in matched if m}
+                if len(unique) == 1:
+                    title = next(iter(unique))
+        if not title:
+            title = str(items[0].get("title") or "")
+    if not title:
+        title = ip_id
     return re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", title).strip("-") or ip_id
 
 
@@ -363,7 +609,7 @@ def audio_export_zip(
 ) -> FileResponse:
     """把某个 IP（或指定书籍）已产出的全部音频打包成 zip。"""
     items = _bundle_items(ip_id, book_id)
-    title = _bundle_safe_title(ip_id, book_id)
+    title = _bundle_safe_title(ip_id, book_id, items)
     tmp = _temp_output("vip-audio-", ".zip")
     try:
         write_audio_zip(
@@ -384,7 +630,7 @@ def audio_export_zip(
     return FileResponse(
         tmp,
         media_type="application/zip",
-        filename=f"{title}-audio.zip",
+        filename=f"{title}.zip",
         background=_remove_temp(tmp),
     )
 
@@ -396,7 +642,7 @@ def audio_merged_mp3(
 ) -> FileResponse:
     """把某个 IP（或指定书籍）已产出的音频按顺序合并成单个 MP3。"""
     items = _bundle_items(ip_id, book_id)
-    title = _bundle_safe_title(ip_id, book_id)
+    title = _bundle_safe_title(ip_id, book_id, items)
     tmp = _temp_output("vip-merged-", ".mp3")
     try:
         merge_audio_files(items, tmp)
@@ -504,10 +750,11 @@ def rights_check(req: RightsCheckRequest) -> RightsCheckResponse:
 
 @app.post("/api/produce", response_model=ProduceResponse)
 def produce(req: ProduceRequest) -> ProduceResponse:
+    ip_id = _require_ip(req.ip_id)
     path = _resolve_path(req.manuscript_path)
     try:
         package = produce_episode(
-            ip_id=req.ip_id,
+            ip_id=ip_id,
             manuscript_path=path,
             tts_provider=req.tts_provider,
             voice_id=req.voice_id,
@@ -550,13 +797,17 @@ async def upload_manuscripts(
     force: bool = Form(default=False),
 ) -> UploadResponse:
     """上传已切好的文稿；可选立刻入队产出。"""
-    if ip_id not in list_ips():
-        raise HTTPException(status_code=400, detail=f"未知 IP: {ip_id}")
+    ip_id = _require_ip(ip_id)
+    if len(files) > MAX_UPLOAD_FILES:
+        raise HTTPException(
+            status_code=400, detail=f"一次最多上传 {MAX_UPLOAD_FILES} 个文件"
+        )
     dest_dir = UPLOAD_DIR / ip_id
     dest_dir.mkdir(parents=True, exist_ok=True)
     saved: list[dict] = []
     paths: list[Path] = []
     book_metas: list[dict] = []
+    total_bytes = 0
     for f in files:
         raw_name = Path(f.filename or "untitled.md").name
         if raw_name.lower().endswith(".epub"):
@@ -567,6 +818,15 @@ async def upload_manuscripts(
                 raise HTTPException(
                     status_code=400,
                     detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+                )
+            total_bytes += len(data)
+            if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "单次上传总大小不能超过 "
+                        f"{MAX_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB"
+                    ),
                 )
             try:
                 meta = save_book(
@@ -599,9 +859,23 @@ async def upload_manuscripts(
             continue
         name = _safe_upload_name(raw_name)
         target = dest_dir / name
-        data = await f.read()
+        data = await f.read(MAX_BOOK_BYTES + 1)
         if not data:
             raise HTTPException(status_code=400, detail=f"空文件: {name}")
+        if len(data) > MAX_BOOK_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"单文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+            )
+        total_bytes += len(data)
+        if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "单次上传总大小不能超过 "
+                    f"{MAX_UPLOAD_TOTAL_BYTES // (1024 * 1024)} MB"
+                ),
+            )
         target.write_bytes(data)
         paths.append(target)
         saved.append({"filename": name, "path": str(target)})
@@ -656,8 +930,7 @@ async def upload_manuscripts(
 @app.post("/api/preview")
 def preview_speech(req: PreviewRequest):
     """合成前短片试听：截断正文，默认 edge，返回音频（不入队）。"""
-    if req.ip_id not in list_ips():
-        raise HTTPException(status_code=400, detail=f"未知 IP: {req.ip_id}")
+    ip_id = _require_ip(req.ip_id)
     body = (req.text or "").strip()
     if not body:
         raise HTTPException(status_code=400, detail="请输入要试听的文本")
@@ -665,7 +938,7 @@ def preview_speech(req: PreviewRequest):
         raise HTTPException(status_code=400, detail="没有可试听的文字")
     try:
         path = preview_temp_mp3(
-            ip_id=req.ip_id,
+            ip_id=ip_id,
             text=body,
             voice_id=req.voice_id,
             reading_style=req.reading_style,
@@ -675,7 +948,7 @@ def preview_speech(req: PreviewRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise HTTPException(status_code=502, detail=f"试听失败: {exc}") from exc
 
     def _cleanup() -> None:
@@ -967,8 +1240,7 @@ async def books_import(
     force: bool = Form(default=False),
 ) -> dict:
     """整本导入：自动拆章 → 落盘章节文稿 → 可选批量入队。"""
-    if ip_id not in list_ips():
-        raise HTTPException(status_code=400, detail=f"未知 IP: {ip_id}")
+    ip_id = _require_ip(ip_id)
     data = await file.read(MAX_BOOK_BYTES + 1)
     if len(data) > MAX_BOOK_BYTES:
         raise HTTPException(
@@ -1032,6 +1304,27 @@ def books_detail(ip_id: str, book_id: str) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BookImportError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/books/{ip_id}/{book_id}/retry-failed")
+def books_retry_failed(
+    ip_id: str, book_id: str, req: BookEnqueueRequest | None = None
+) -> dict:
+    """复查任务与音频文件，仅重试确实没有音频的失败章节。"""
+    body = req or BookEnqueueRequest()
+    try:
+        result = recheck_and_retry_book(
+            ip_id=ip_id,
+            book_id=book_id,
+            tts_provider=body.tts_provider,
+            voice_id=body.voice_id,
+            reading_style=body.reading_style,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "book": book_detail(ip_id, book_id)}
 
 
 @app.post("/api/books/{ip_id}/{book_id}/enqueue")
@@ -1106,8 +1399,7 @@ def books_export_zip(ip_id: str, book_id: str) -> FileResponse:
 @app.post("/api/compose", response_model=ComposeResponse)
 def compose_text(req: ComposeRequest) -> ComposeResponse:
     """粘贴文本直接入队合成（工厂页主路径）。"""
-    if req.ip_id not in list_ips():
-        raise HTTPException(status_code=400, detail=f"未知 IP: {req.ip_id}")
+    ip_id = _require_ip(req.ip_id)
     body = (req.text or "").strip()
     if not body:
         raise HTTPException(status_code=400, detail="请输入要朗读的文本")
@@ -1117,7 +1409,7 @@ def compose_text(req: ComposeRequest) -> ComposeResponse:
             detail=f"文本过长（最多 {_COMPOSE_MAX_CHARS} 字）",
         )
     title = _compose_title(body, req.title)
-    dest_dir = UPLOAD_DIR / req.ip_id
+    dest_dir = UPLOAD_DIR / ip_id
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / _compose_filename(title)
     _write_compose_manuscript(
@@ -1129,7 +1421,7 @@ def compose_text(req: ComposeRequest) -> ComposeResponse:
     )
     try:
         job = enqueue_produce(
-            ip_id=req.ip_id,
+            ip_id=ip_id,
             manuscript_path=str(dest),
             tts_provider=req.tts_provider,
             voice_id=req.voice_id,
@@ -1141,7 +1433,7 @@ def compose_text(req: ComposeRequest) -> ComposeResponse:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ComposeResponse(
         ok=True,
-        ip_id=req.ip_id,
+        ip_id=ip_id,
         job_id=job["id"],
         manuscript_path=str(dest),
         title=title,
@@ -1151,33 +1443,43 @@ def compose_text(req: ComposeRequest) -> ComposeResponse:
 
 @app.post("/api/jobs/produce", response_model=ProduceJobAccepted)
 def produce_job(req: ProduceRequest) -> ProduceJobAccepted:
+    ip_id = _require_ip(req.ip_id)
     path = _resolve_path(req.manuscript_path)
     if not path.is_file():
-        raise HTTPException(status_code=404, detail=f"文稿不存在: {path}")
+        raise HTTPException(status_code=404, detail="文稿不存在")
+    book_id = (req.book_id or "").strip() or infer_book_id(
+        ip_id=ip_id, manuscript_path=str(path)
+    )
     try:
         job = enqueue_produce(
-            ip_id=req.ip_id,
+            ip_id=ip_id,
             manuscript_path=str(path),
             tts_provider=req.tts_provider,
             voice_id=req.voice_id,
             reading_style=req.reading_style,
             default_rights_kind=req.default_rights_kind,
             default_rights_source=req.default_rights_source,
+            book_id=book_id or None,
         )
     except job_store.DuplicateActiveJobError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return ProduceJobAccepted(job_id=job["id"], status="queued")
+    return ProduceJobAccepted(
+        job_id=job["id"],
+        status="queued",
+        trace_id=job.get("trace_id") or get_trace_id(),
+    )
 
 
 @app.post("/api/jobs/produce-batch", response_model=ProduceBatchResponse)
 def produce_batch(req: ProduceBatchRequest) -> ProduceBatchResponse:
+    ip_id = _require_ip(req.ip_id)
     paths = [_resolve_path(p) for p in req.manuscript_paths]
     directory = _resolve_path(req.manuscript_dir) if req.manuscript_dir else None
     if not paths and directory is None:
         raise HTTPException(status_code=400, detail="需要 manuscript_dir 或 manuscript_paths")
     try:
         result = enqueue_batch(
-            ip_id=req.ip_id,
+            ip_id=ip_id,
             manuscript_dir=directory,
             manuscript_paths=paths or None,
             tts_provider=req.tts_provider,
@@ -1198,11 +1500,33 @@ def list_produce_jobs(
     ip_id: str | None = Query(default=None),
     book_id: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
 ) -> JobListResponse:
     rows = job_store.list_jobs(
-        status=status, ip_id=ip_id, book_id=book_id, limit=limit
+        status=status,
+        ip_id=ip_id,
+        book_id=book_id,
+        limit=limit,
+        offset=offset,
     )
-    return JobListResponse(jobs=[_job_response(r) for r in rows])
+    overview = job_store.jobs_overview(
+        status=status, ip_id=ip_id, book_id=book_id
+    )
+    summary = JobSummary(
+        queued=overview["queued"],
+        running=overview["running"],
+        succeeded=overview["succeeded"],
+        failed=overview["failed"],
+        retrying=overview["retrying"],
+        total=overview["total"],
+    )
+    return JobListResponse(
+        jobs=[_job_response(r) for r in rows],
+        total=overview["filtered_total"],
+        offset=offset,
+        limit=limit,
+        summary=summary,
+    )
 
 
 @app.get("/api/jobs/{job_id}", response_model=JobStatusResponse)
@@ -1219,5 +1543,12 @@ def guide_text() -> str:
 
 
 _static = BASE_DIR / "static"
+_tasks_page = _static / "tasks.html"
+if _tasks_page.is_file():
+
+    @app.get("/tasks", include_in_schema=False)
+    def tasks_page() -> FileResponse:
+        return FileResponse(_tasks_page)
+
 if _static.is_dir():
     app.mount("/", StaticFiles(directory=_static, html=True), name="static")

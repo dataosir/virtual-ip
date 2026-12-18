@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from app.models.domain import Manuscript, RightsInfo
+from app.security import PathSecurityError, validate_episode_id
 
 _FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n(.*)$", re.DOTALL)
 _ALLOWED_KIND = frozenset(
@@ -20,7 +21,7 @@ def load_manuscript(
     default_rights_source: str | None = None,
 ) -> Manuscript:
     if not path.is_file():
-        raise FileNotFoundError(f"文稿不存在: {path}")
+        raise FileNotFoundError("文稿不存在")
 
     text = path.read_text(encoding="utf-8")
     meta: dict = {}
@@ -53,6 +54,10 @@ def load_manuscript(
             source = default_rights_source.strip()
 
     episode_id = str(meta.get("episode_id") or path.stem)
+    try:
+        episode_id = validate_episode_id(episode_id)
+    except PathSecurityError as exc:
+        raise ValueError(str(exc)) from exc
     title = str(meta.get("title") or episode_id)
 
     return Manuscript(
