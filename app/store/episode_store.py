@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from app.config import DATA_DIR, ensure_dirs
 from app.models.domain import EpisodePackage, EpisodeStatus
+from app.services.fs_utils import atomic_write_text
 from app.services.status import StatusError, validate_platform_url, validate_transition
 
 DB_PATH = DATA_DIR / "episodes.db"
+_schema_ready: set[str] = set()
+_schema_lock = threading.Lock()
 
 _COLUMNS = (
     "ip_id",
@@ -36,31 +40,40 @@ def _now() -> str:
 
 def _connect() -> sqlite3.Connection:
     ensure_dirs()
-    conn = sqlite3.connect(DB_PATH)
+    path = Path(DB_PATH)
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS episodes (
-            ip_id TEXT NOT NULL,
-            episode_id TEXT NOT NULL,
-            title TEXT NOT NULL,
-            export_dir TEXT NOT NULL,
-            audio_path TEXT NOT NULL,
-            meta_path TEXT NOT NULL DEFAULT '',
-            upload_guide_path TEXT NOT NULL DEFAULT '',
-            rights_kind TEXT NOT NULL,
-            voice_id TEXT NOT NULL,
-            disclosure TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'produced',
-            platform_url TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL DEFAULT '',
-            PRIMARY KEY (ip_id, episode_id)
-        )
-        """
-    )
-    _migrate(conn)
-    conn.commit()
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    key = str(path.resolve())
+    with _schema_lock:
+        ready = key in _schema_ready
+        if not ready:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS episodes (
+                    ip_id TEXT NOT NULL,
+                    episode_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    export_dir TEXT NOT NULL,
+                    audio_path TEXT NOT NULL,
+                    meta_path TEXT NOT NULL DEFAULT '',
+                    upload_guide_path TEXT NOT NULL DEFAULT '',
+                    rights_kind TEXT NOT NULL,
+                    voice_id TEXT NOT NULL,
+                    disclosure TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'produced',
+                    platform_url TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (ip_id, episode_id)
+                )
+                """
+            )
+            _migrate(conn)
+            conn.commit()
+            _schema_ready.add(key)
     return conn
 
 
@@ -110,8 +123,6 @@ def record_episode(package: EpisodePackage) -> None:
                 rights_kind=excluded.rights_kind,
                 voice_id=excluded.voice_id,
                 disclosure=excluded.disclosure,
-                status='produced',
-                platform_url='',
                 updated_at=excluded.updated_at
             """,
             (
@@ -132,10 +143,11 @@ def record_episode(package: EpisodePackage) -> None:
             ),
         )
         conn.commit()
+    current = get_episode(package.ip_id, package.episode_id) or {}
     _write_status_sidecar(
         Path(package.export_dir),
-        status="produced",
-        platform_url="",
+        status=str(current.get("status") or "produced"),
+        platform_url=str(current.get("platform_url") or ""),
         updated_at=now,
     )
 
@@ -234,16 +246,16 @@ def _write_status_sidecar(
         "platform_url": platform_url,
         "updated_at": updated_at,
     }
-    (export_dir / "status.json").write_text(
+    atomic_write_text(
+        export_dir / "status.json",
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
     )
 
 
 def dump_json(path: Path | None = None) -> Path:
     target = path or (DATA_DIR / "episodes.json")
-    target.write_text(
+    atomic_write_text(
+        target,
         json.dumps(list_episodes(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
     )
     return target

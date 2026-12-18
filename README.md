@@ -10,7 +10,9 @@
 
 | 入口 | 怎么开 | 干什么 |
 |------|--------|--------|
-| **工厂页** | `make dev` → [http://127.0.0.1:8091/](http://127.0.0.1:8091/) | 上传文稿、任务、试听/下载（按文件名） |
+| **双击一键启动** | Mac：`一键启动.command` · Win：`start.bat` | **不会 Docker 也行**；只需装过 Python；见 [docs/guides/SIMPLE_START.md](docs/guides/SIMPLE_START.md) |
+| **Docker 一键跑** | `make docker-up` → [http://127.0.0.1:8091/](http://127.0.0.1:8091/) | 环境隔离、可复制；见 [docs/guides/DOCKER.md](docs/guides/DOCKER.md) |
+| **工厂页** | `make dev` / `./start.sh` → [http://127.0.0.1:8091/](http://127.0.0.1:8091/) | 上传文稿、任务、试听/下载（按文件名） |
 | **命令行** | `make first` / `make guide` | 最快产出；不带参数打印指南 |
 | **接口文档** | [http://127.0.0.1:8091/docs](http://127.0.0.1:8091/docs) | API 调试 |
 | **KB 试听台** | enterprise-kb `VIP_ENABLED=true` → `/vip-studio.html` | 选集试听、勾清单、受控产出 |

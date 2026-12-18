@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from app.config import TTS_VOICE
+from app.services.ambient import mix_ambient, normalize_ambient
 from app.services.expressiveness import resolve_instruct, resolve_prosody
 from app.services.ip_loader import load_ip
 from app.services.prosody import sanitize_for_speech
@@ -42,6 +43,7 @@ def preview_to_file(
     out_path: Path,
     voice_id: str | None = None,
     reading_style: str | None = None,
+    ambient: str | None = None,
     tts_provider: str | None = None,
 ) -> Path:
     """合成短片到 out_path；试听默认走 edge 以保证秒级响应。"""
@@ -57,7 +59,7 @@ def preview_to_file(
     provider = (tts_provider or "edge").strip().lower() or "edge"
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    return synthesize_sync(
+    raw = synthesize_sync(
         clip,
         out_path,
         voice=voice,
@@ -68,6 +70,13 @@ def preview_to_file(
         instruct=instruct,
         voice_ref=None,
     )
+    kind = normalize_ambient(ambient)
+    if kind == "off":
+        return raw
+    mixed = mix_ambient(raw, kind, raw.with_name(f"{raw.stem}-ambient.mp3"))
+    if mixed != raw:
+        raw.unlink(missing_ok=True)
+    return mixed
 
 
 def preview_temp_mp3(
@@ -76,6 +85,7 @@ def preview_temp_mp3(
     text: str,
     voice_id: str | None = None,
     reading_style: str | None = None,
+    ambient: str | None = None,
     tts_provider: str | None = None,
 ) -> Path:
     tmp = tempfile.NamedTemporaryFile(
@@ -92,6 +102,7 @@ def preview_temp_mp3(
             out_path=path,
             voice_id=voice_id,
             reading_style=reading_style,
+            ambient=ambient,
             tts_provider=tts_provider,
         )
     except Exception:

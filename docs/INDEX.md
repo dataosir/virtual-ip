@@ -15,6 +15,8 @@
 |------|------|
 | [`guides/README.md`](guides/README.md) | 指南层导读 |
 | [`guides/GETTING_STARTED.md`](guides/GETTING_STARTED.md) | **3 分钟上手（业务向）** |
+| [`guides/SIMPLE_START.md`](guides/SIMPLE_START.md) | 双击一键启动（无需 Docker） |
+| [`guides/DOCKER.md`](guides/DOCKER.md) | Docker 一键跑 / 分发给同事 |
 
 ## 产品 `prd/`
 

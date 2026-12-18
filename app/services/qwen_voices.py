@@ -9,14 +9,17 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import ipaddress
 import re
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.config import (
+    MAX_PROVIDER_AUDIO_BYTES,
     QWEN_TTS_API_KEY,
     QWEN_TTS_BASE_URL,
     QWEN_TTS_TIMEOUT_SEC,
@@ -104,10 +107,26 @@ def _validate_audio_source(source: str) -> str:
     value = (source or "").strip()
     if not value:
         raise QwenVoiceValidationError("缺少参考音频")
-    if value.startswith(("http://", "https://", "data:audio/")):
+    if value.startswith("data:audio/"):
+        return value
+    if value.startswith("https://"):
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").strip().lower()
+        if not host:
+            raise QwenVoiceValidationError("audio_url 缺少主机名")
+        if host == "localhost" or host.endswith(".local"):
+            raise QwenVoiceValidationError("audio_url 不能指向本机/内网")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None and (
+            ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved
+        ):
+            raise QwenVoiceValidationError("audio_url 不能指向本机/内网")
         return value
     raise QwenVoiceValidationError(
-        "audio 需为公网 http(s) URL 或 Base64 Data URI（data:audio/...;base64,...）"
+        "audio 需为公网 https URL 或 Base64 Data URI（data:audio/...;base64,...）"
     )
 
 
@@ -151,6 +170,9 @@ async def _post_action(
                 await asyncio.sleep(attempt)
     if resp is None:
         raise QwenVoiceError(f"Qwen 音色服务请求失败 ({url}): {last_exc}")
+    raw_content = getattr(resp, "content", None)
+    if raw_content is not None and len(raw_content) > MAX_PROVIDER_AUDIO_BYTES:
+        raise QwenVoiceError("Qwen 音色服务响应超过大小上限")
 
     try:
         data = resp.json()
@@ -223,10 +245,14 @@ async def create_design_voice(
     preview_bytes = b""
     raw_data = (preview_audio.get("data") or "").strip()
     if raw_data:
+        if len(raw_data) > ((MAX_PROVIDER_AUDIO_BYTES + 2) // 3) * 4 + 16:
+            raise QwenVoiceError("Qwen 音色预览音频超过大小上限")
         try:
             preview_bytes = base64.b64decode(raw_data)
         except ValueError as exc:
             raise QwenVoiceError("Qwen 音色预览音频 Base64 无法解码") from exc
+        if len(preview_bytes) > MAX_PROVIDER_AUDIO_BYTES:
+            raise QwenVoiceError("Qwen 音色预览音频超过大小上限")
     return {
         "voice_id": voice_id,
         "target_model": output.get("target_model") or model,

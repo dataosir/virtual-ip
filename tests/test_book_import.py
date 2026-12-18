@@ -324,3 +324,97 @@ def test_api_upload_accepts_epub_and_md(tmp_path, monkeypatch):
         )
         assert md_res.status_code == 200, md_res.text
         assert md_res.json()["saved"][0]["filename"] == "notes.md"
+
+
+def test_epub_with_simple_doctype_allowed_and_entity_rejected():
+    import pytest
+    from app.services.book_import import BookImportError, split_book_bytes
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE container PUBLIC "-//W3C//DTD XHTML 1.1//EN" '
+            '"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE package PUBLIC "-//W3C//DTD XHTML 1.1//EN" '
+            '"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>兼容旧版书</dc:title></metadata>"
+            '<manifest><item id="c1" href="text/ch1.xhtml" '
+            'media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr(
+            "OEBPS/text/ch1.xhtml",
+            "<html><body><h1>第一章 开始</h1><p>这是正文。</p></body></html>",
+        )
+    parsed = split_book_bytes("old.epub", buf.getvalue())
+    assert parsed.title == "兼容旧版书"
+    assert len(parsed.chapters) == 1
+
+    evil = io.BytesIO()
+    with zipfile.ZipFile(evil, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "b">]><container/>',
+        )
+        zf.writestr('OEBPS/content.opf', '<package/>')
+    with pytest.raises(BookImportError):
+        split_book_bytes("evil.epub", evil.getvalue())
+
+
+def test_epub_internal_doctype_without_entity_reference():
+    import pytest
+    from app.services.book_import import BookImportError, split_book_bytes
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE package [<!ENTITY foo "bar">]>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>内部子集书</dc:title></metadata>"
+            '<manifest><item id="c1" href="text/ch1.xhtml" '
+            'media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/></spine></package>',
+        )
+        zf.writestr(
+            "OEBPS/text/ch1.xhtml",
+            "<html><body><h1>第一章</h1><p>正文。</p></body></html>",
+        )
+    parsed = split_book_bytes("internal.epub", buf.getvalue())
+    assert parsed.title == "内部子集书"
+
+    # 引用未定义实体（原本来自被剥离的 DTD）必须解析失败，不能展开外部实体
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<!DOCTYPE container [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="&xxe;"/></rootfiles></container>',
+        )
+        zf.writestr("OEBPS/content.opf", "<package/>")
+    with pytest.raises(BookImportError):
+        split_book_bytes("xxe.epub", bad.getvalue())

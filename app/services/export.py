@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from app.models.domain import EpisodePackage, IpProfile, Manuscript
+from app.services.fs_utils import atomic_write_bytes, atomic_write_text
 from app.services.prosody import strip_pause_markers
 
 # 人工上架渠道（不自动登录；清单提示用）
@@ -40,14 +41,14 @@ def write_export_package(
     suffix = audio_path.suffix.lower() or ".mp3"
     final_audio = export_dir / f"{stem}{suffix}"
     if audio_path.resolve() != final_audio.resolve():
-        final_audio.write_bytes(audio_path.read_bytes())
+        atomic_write_bytes(final_audio, audio_path.read_bytes())
         if audio_path.parent == export_dir and audio_path.name != final_audio.name:
             audio_path.unlink(missing_ok=True)
 
     # 人读口播稿去掉 [pause:N]；机器标记保留在 meta
     readable = strip_pause_markers(spoken_script)
     script_path = export_dir / "spoken-script.txt"
-    script_path.write_text(readable + "\n", encoding="utf-8")
+    atomic_write_text(script_path, readable + "\n")
 
     meta = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -87,16 +88,17 @@ def write_export_package(
         "audio_file": final_audio.name,
     }
     meta_path = export_dir / "meta.json"
-    meta_path.write_text(
-        json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    atomic_write_text(
+        meta_path,
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
     )
 
     guide_text = build_upload_guide(ip, manuscript, disclosure, final_audio.name)
     # 主清单
     guide_path = export_dir / "upload-guide.md"
-    guide_path.write_text(guide_text, encoding="utf-8")
+    atomic_write_text(guide_path, guide_text)
     # 兼容旧路径 / smoke / 既有文档引用
-    (export_dir / "netease-upload.md").write_text(guide_text, encoding="utf-8")
+    atomic_write_text(export_dir / "netease-upload.md", guide_text)
 
     return EpisodePackage(
         ip_id=ip.id,

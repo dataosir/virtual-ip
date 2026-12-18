@@ -5,16 +5,19 @@ import logging
 import re
 from pathlib import Path
 
-from app.config import TTS_VOICE_CHOICES
 from app.services.expressiveness import segment_rate_pitch
 from app.services.tts_providers.base import SynthesizeRequest
 
 logger = logging.getLogger(__name__)
 
-# 同文案换音色时优先序（Yunxi 偶发空包时换晓晓等）
-_FALLBACK_VOICES: tuple[str, ...] = tuple(
-    v for v in TTS_VOICE_CHOICES if v
-) or ("zh-CN-XiaoxiaoNeural",)
+# 同文案换音色时优先序（空包/不可用音色时换常用普通话音色）
+_FALLBACK_VOICES: tuple[str, ...] = (
+    "zh-CN-XiaoxiaoNeural",
+    "zh-CN-XiaoyiNeural",
+    "zh-CN-YunxiNeural",
+    "zh-CN-YunyangNeural",
+    "zh-CN-YunjianNeural",
+)
 
 
 def normalize_edge_text(text: str) -> str:
@@ -84,9 +87,12 @@ class EdgeProvider:
             plans.append((v, "+0%", "+0Hz"))
 
         last_err: Exception | None = None
+        network_failures = 0
+        max_network_attempts = 5
         for voice, r, p in plans:
             for attempt in range(1, 4):
                 try:
+                    out_path.unlink(missing_ok=True)
                     communicate = edge_tts.Communicate(
                         text,
                         voice=voice,
@@ -115,6 +121,22 @@ class EdgeProvider:
                             p,
                         )
                     return out_path
+                except OSError as exc:
+                    last_err = exc
+                    network_failures += 1
+                    logger.warning(
+                        "edge 连接失败 voice=%s attempt=%s/%s: %s",
+                        voice,
+                        network_failures,
+                        max_network_attempts,
+                        type(exc).__name__,
+                    )
+                    if network_failures >= max_network_attempts:
+                        raise RuntimeError(
+                            "edge-tts 无法连接微软语音服务（speech.platform.bing.com）："
+                            "请检查本机网络/代理，或切换 TTS_PROVIDER=qwen 后重试"
+                        ) from exc
+                    await asyncio.sleep(min(8.0, 2.0 * network_failures))
                 except IncompleteAudio as exc:
                     last_err = exc
                     logger.warning(

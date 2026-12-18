@@ -22,6 +22,8 @@ from urllib.parse import urlparse
 import httpx
 
 from app.config import (
+    FFMPEG_TIMEOUT_SECONDS,
+    MAX_PROVIDER_AUDIO_BYTES,
     QWEN_TTS_API_KEY,
     QWEN_TTS_BASE_URL,
     QWEN_TTS_LANGUAGE,
@@ -165,10 +167,15 @@ class QwenTtsProvider:
         audio_url = (audio.get("url") or "").strip()
         audio_data = (audio.get("data") or "").strip()
         if audio_data:
+            if len(audio_data) > ((MAX_PROVIDER_AUDIO_BYTES + 2) // 3) * 4 + 16:
+                raise RuntimeError("Qwen-TTS 返回的音频 Base64 超过大小上限")
             try:
-                return base64.b64decode(audio_data), _guess_suffix(audio_url, "")
+                decoded = base64.b64decode(audio_data)
             except ValueError as exc:
                 raise RuntimeError("Qwen-TTS 返回的音频 Base64 无法解码") from exc
+            if len(decoded) > MAX_PROVIDER_AUDIO_BYTES:
+                raise RuntimeError("Qwen-TTS 返回的音频超过大小上限")
+            return decoded, _guess_suffix(audio_url, "")
         if audio_url:
             return await self._download(client, audio_url)
         raise RuntimeError("Qwen-TTS 返回缺少 output.audio.url 与 output.audio.data")
@@ -199,26 +206,56 @@ class QwenTtsProvider:
     async def _download(
         self, client: httpx.AsyncClient, audio_url: str
     ) -> tuple[bytes, str]:
+        if urlparse(audio_url).scheme.lower() != "https":
+            raise RuntimeError("Qwen-TTS 音频链接必须为 https")
         # OSS 预签名链接：不能带 Authorization 头
+        last_exc: Exception | None = None
         for attempt in range(1, _MAX_ATTEMPTS + 1):
             try:
-                resp = await client.get(audio_url)
+                if hasattr(client, "stream"):
+                    async with client.stream("GET", audio_url) as resp:
+                        if resp.status_code >= 400:
+                            raise RuntimeError(
+                                f"Qwen-TTS 音频下载失败 HTTP {resp.status_code}"
+                            )
+                        declared = resp.headers.get("content-length")
+                        if declared and int(declared) > MAX_PROVIDER_AUDIO_BYTES:
+                            raise RuntimeError("Qwen-TTS 音频超过大小上限")
+                        parts: list[bytes] = []
+                        total = 0
+                        async for chunk in resp.aiter_bytes():
+                            total += len(chunk)
+                            if total > MAX_PROVIDER_AUDIO_BYTES:
+                                raise RuntimeError("Qwen-TTS 音频超过大小上限")
+                            parts.append(chunk)
+                        content = b"".join(parts)
+                        content_type = (
+                            resp.headers.get("content-type") or ""
+                        ).lower()
+                else:
+                    resp = await client.get(audio_url)
+                    if resp.status_code >= 400:
+                        raise RuntimeError(
+                            f"Qwen-TTS 音频下载失败 HTTP {resp.status_code}"
+                        )
+                    content = resp.content
+                    if len(content) > MAX_PROVIDER_AUDIO_BYTES:
+                        raise RuntimeError("Qwen-TTS 音频超过大小上限")
+                    content_type = (
+                        resp.headers.get("content-type") or ""
+                    ).lower()
                 break
+            except RuntimeError:
+                raise
             except httpx.HTTPError as exc:
+                last_exc = exc
                 if attempt >= _MAX_ATTEMPTS:
-                    raise RuntimeError(
-                        f"Qwen-TTS 音频下载失败: {exc}"
-                    ) from exc
+                    raise RuntimeError(f"Qwen-TTS 音频下载失败: {exc}") from exc
                 await asyncio.sleep(attempt)
-        if resp.status_code >= 400:
-            raise RuntimeError(
-                f"Qwen-TTS 音频下载失败 HTTP {resp.status_code}: "
-                f"{(resp.text or '')[:200]}"
-            )
-        content = resp.content
+        else:
+            raise RuntimeError(f"Qwen-TTS 音频下载失败: {last_exc}")
         if not content:
             raise RuntimeError("Qwen-TTS 下载到空音频")
-        content_type = (resp.headers.get("content-type") or "").lower()
         suffix = _guess_suffix(audio_url, content_type)
         return content, suffix
 
@@ -303,7 +340,9 @@ def _write_output(out_path: Path, results: list[tuple[bytes, str]]) -> Path:
             "copy",
             str(final),
         ]
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(
+            cmd, check=True, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS
+        )
     return final
 
 

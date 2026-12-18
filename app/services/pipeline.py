@@ -5,6 +5,7 @@ from pathlib import Path
 
 from app.config import BASE_DIR, EXPORT_DIR, TTS_VOICE, ensure_dirs
 from app.models.domain import EpisodePackage
+from app.services.ambient import mix_ambient, normalize_ambient
 from app.services.export import write_export_package
 from app.services.expressiveness import resolve_instruct, resolve_prosody
 from app.services.ip_loader import load_ip
@@ -12,6 +13,7 @@ from app.services.labeling import build_spoken_script, resolve_disclosure
 from app.services.manuscript_loader import load_manuscript
 from app.services.rights_check import check_rights
 from app.services.tts import synthesize_sync
+from app.services.usage import consume_budget, release_budget
 from app.store.episode_store import record_episode
 
 logger = logging.getLogger(__name__)
@@ -27,6 +29,7 @@ def produce_episode(
     manuscript_path: Path,
     export_root: Path | None = None,
     tts_provider: str | None = None,
+    ambient: str | None = None,
     voice_id: str | None = None,
     reading_style: str | None = None,
     default_rights_kind: str | None = None,
@@ -63,18 +66,33 @@ def produce_episode(
         profile=prosody_profile,
     )
     voice_ref = _resolve_voice_ref(ip.voice_ref)
+    # 先原子预扣当日字符预算；TTS 失败则退回，避免重试反复占额度
+    budget_chars = len(spoken)
+    consume_budget(tts_provider, budget_chars)
     raw_audio = out_root / "raw.mp3"
-    audio_path = synthesize_sync(
-        spoken,
-        raw_audio,
-        voice=voice,
-        provider=tts_provider,
-        rate=prosody_profile.rate,
-        pitch=prosody_profile.pitch,
-        jitter=prosody_profile.jitter,
-        instruct=instruct,
-        voice_ref=voice_ref,
-    )
+    try:
+        audio_path = synthesize_sync(
+            spoken,
+            raw_audio,
+            voice=voice,
+            provider=tts_provider,
+            rate=prosody_profile.rate,
+            pitch=prosody_profile.pitch,
+            jitter=prosody_profile.jitter,
+            instruct=instruct,
+            voice_ref=voice_ref,
+        )
+    except Exception:
+        release_budget(tts_provider, budget_chars)
+        raise
+    try:
+        ambient_kind = normalize_ambient(ambient)
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
+    if ambient_kind != "off":
+        audio_path = mix_ambient(
+            audio_path, ambient_kind, out_root / "mixed.mp3"
+        )
 
     package = write_export_package(
         export_dir=out_root,

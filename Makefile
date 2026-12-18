@@ -1,8 +1,10 @@
-.PHONY: install install-mcp dev test produce first list guide smoke reset seed-voice setup-cosyvoice cosyvoice-smoke
+.PHONY: install install-mcp dev test produce first list guide smoke reset seed-voice setup-cosyvoice cosyvoice-smoke docker-up docker-down docker-logs docker-build
 
 VENV := .venv
 PYTHON := $(VENV)/bin/python
 PIP := $(VENV)/bin/pip
+# 兼容 Docker Compose V2 插件与旧版 docker-compose 二进制
+COMPOSE := $(shell docker compose version >/dev/null 2>&1 && echo "docker compose" || echo "docker-compose")
 
 install:
 	python3 -m venv $(VENV)
@@ -24,6 +26,23 @@ dev:
 	@echo "引导台: http://127.0.0.1:8091/"
 	@echo "接口文档: http://127.0.0.1:8091/docs"
 	$(VENV)/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8091
+
+# Docker 一键跑（详见 docs/guides/DOCKER.md；需 Docker Desktop 已启动）
+docker-build:
+	$(COMPOSE) build
+
+docker-up:
+	@test -f .env || cp .env.example .env
+	$(COMPOSE) up -d --build
+	@echo ""
+	@echo "已启动 → http://127.0.0.1:8091/   文档 → http://127.0.0.1:8091/docs"
+	@echo "日志：make docker-logs   停止：make docker-down"
+
+docker-logs:
+	$(COMPOSE) logs -f virtual-ip
+
+docker-down:
+	$(COMPOSE) down
 
 guide:
 	$(PYTHON) -m app.cli guide

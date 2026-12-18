@@ -623,6 +623,13 @@
         <div class="job-tools">
           <button type="button" class="pill" id="btnZipFiltered" title="打包下载当前筛选范围已产出的全部音频">打包下载当前筛选</button>
           <button type="button" class="pill" id="btnMergeFiltered" title="把当前筛选范围已产出的音频合并为单个 MP3">合并当前筛选</button>
+          <select id="cleanupMode" title="清理任务记录或取消排队任务">
+            <option value="finished">清理已完成+失败记录</option>
+            <option value="failed">仅清理失败记录</option>
+            <option value="succeeded">仅清理已完成记录</option>
+            <option value="cancel_queued">取消排队中的任务</option>
+          </select>
+          <button type="button" class="pill" id="btnCleanup">执行清理</button>
           <button type="button" class="pill" id="btnRefresh">刷新</button>
         </div>
       </div>
@@ -808,6 +815,7 @@
             manuscript_path: j.manuscript_path,
             book_id: j.book_id || null,
             tts_provider: j.tts_provider || null,
+            ambient: j.ambient || null,
             voice_id: j.voice_id || null,
             reading_style: j.reading_style || null,
             default_rights_kind: j.default_rights_kind || null,
@@ -902,7 +910,7 @@
         if (j.error) {
           const err = document.createElement("div");
           err.className = "job-err";
-          err.textContent = shortError(j.error);
+          err.textContent = (j.status === "queued" ? "上次失败：" : "") + shortError(j.error);
           card.appendChild(err);
         }
 
@@ -1140,7 +1148,44 @@
     $("fBook").addEventListener("change", onFilterChange);
     $("fLimit").addEventListener("change", onFilterChange);
     $("fIp").addEventListener("change", onIpChange);
+    async function runJobCleanup() {
+      const mode = $("cleanupMode").value;
+      const scope = [
+        state.ip ? `IP=${state.ip}` : "",
+        state.book ? `书籍=${state.book}` : "",
+      ].filter(Boolean).join("，");
+      const labels = {
+        finished: "清理当前范围内的已完成和失败任务记录",
+        failed: "清理当前范围内的失败任务记录",
+        succeeded: "清理当前范围内的已完成任务记录",
+        cancel_queued: "取消当前范围内排队中的任务（不会中断正在合成的任务）",
+      };
+      if (!window.confirm(`${labels[mode] || mode}${scope ? `（${scope}）` : ""}？此操作只影响任务记录，不删除已导出的音频。`)) return;
+      const btn = $("btnCleanup");
+      btn.disabled = true;
+      try {
+        const data = await api("/api/jobs/cleanup", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode,
+            ip_id: state.ip || null,
+            book_id: state.book || null,
+          }),
+        });
+        const n = Number(data.affected || 0);
+        setStatus(mode === "cancel_queued" ? `已取消 ${n} 个排队任务` : `已清理 ${n} 条任务记录`);
+        state.offset = 0;
+        await loadJobs({ quiet: true });
+      } catch (e) {
+        setStatus(String(e.message || e), true);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
     $("btnRefresh").addEventListener("click", () => loadJobs());
+    $("btnCleanup").addEventListener("click", () => runJobCleanup());
     $("btnZipFiltered").addEventListener("click", () => downloadFilteredAudio("zip"));
     $("btnMergeFiltered").addEventListener("click", () => downloadFilteredAudio("merge"));
     $("btnReset").addEventListener("click", async () => {

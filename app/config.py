@@ -5,8 +5,20 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-# 项目 .env 覆盖壳里残留的 TTS_* 等，避免开发机环境变量盖住本仓配置
-load_dotenv(override=True)
+# 默认不覆盖真实环境变量（12-factor）；本地需要 .env 覆盖 shell 时设 DOTENV_OVERRIDE=1
+_DOTENV_OVERRIDE = (os.getenv("DOTENV_OVERRIDE") or "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+load_dotenv(override=_DOTENV_OVERRIDE)
+
+APP_ENV = (os.getenv("APP_ENV") or os.getenv("VIP_ENV") or "development").strip().lower()
+
+
+def is_production() -> bool:
+    return APP_ENV in {"production", "prod"}
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -17,14 +29,39 @@ VOICE_PREVIEW_DIR = DATA_DIR / "voice_previews"
 IP_DIR = BASE_DIR / os.getenv("IP_DIR", "ips")
 SAMPLE_CONTENT_DIR = BASE_DIR / os.getenv("SAMPLE_CONTENT_DIR", "sample-content")
 
-# 页面可选 edge 音色（不克隆真人；仅微软目录公开合成音；女声优先）
+# 页面可选 edge 音色（不克隆真人；仅微软目录公开合成音；常用普通话/方言/港台）
 TTS_VOICE_CHOICES: tuple[str, ...] = (
     "zh-CN-XiaoxiaoNeural",
     "zh-CN-XiaoyiNeural",
     "zh-CN-YunxiNeural",
-    "zh-CN-YunyangNeural",
     "zh-CN-YunjianNeural",
+    "zh-CN-YunyangNeural",
+    "zh-CN-YunxiaNeural",
+    "zh-CN-liaoning-XiaobeiNeural",
+    "zh-CN-shaanxi-XiaoniNeural",
+    "zh-TW-HsiaoChenNeural",
+    "zh-TW-HsiaoYuNeural",
+    "zh-TW-YunJheNeural",
+    "zh-HK-HiuGaaiNeural",
+    "zh-HK-HiuMaanNeural",
+    "zh-HK-WanLungNeural",
 )
+TTS_VOICE_LABELS: dict[str, str] = {
+    "zh-CN-XiaoxiaoNeural": "晓晓 · 温柔女声（默认）",
+    "zh-CN-XiaoyiNeural": "晓伊 · 清甜女声",
+    "zh-CN-YunxiNeural": "云希 · 清爽男声",
+    "zh-CN-YunjianNeural": "云健 · 沉稳男声",
+    "zh-CN-YunyangNeural": "云扬 · 播音男声",
+    "zh-CN-YunxiaNeural": "云夏 · 少年音",
+    "zh-CN-liaoning-XiaobeiNeural": "晓北 · 东北女声",
+    "zh-CN-shaanxi-XiaoniNeural": "晓妮 · 陕西女声",
+    "zh-TW-HsiaoChenNeural": "晓臻 · 台湾女声",
+    "zh-TW-HsiaoYuNeural": "晓雨 · 台湾女声",
+    "zh-TW-YunJheNeural": "云哲 · 台湾男声",
+    "zh-HK-HiuGaaiNeural": "晓佳 · 粤语女声",
+    "zh-HK-HiuMaanNeural": "晓曼 · 粤语女声",
+    "zh-HK-WanLungNeural": "云龙 · 粤语男声",
+}
 
 # TTS：edge（默认，无 GPU）| qwen（阿里云百炼 Qwen-TTS）| cosyvoice（自托管 HTTP）| mock
 TTS_PROVIDER = (os.getenv("TTS_PROVIDER") or "edge").strip().lower()
@@ -90,7 +127,19 @@ JOB_MAX_RETRIES = int(os.getenv("JOB_MAX_RETRIES", "3"))
 JOB_RETRY_BASE_SECONDS = float(os.getenv("JOB_RETRY_BASE_SECONDS", "15"))
 JOB_RETRY_MAX_SECONDS = float(os.getenv("JOB_RETRY_MAX_SECONDS", "300"))
 
-# 韵律停顿（edge 无 SSML break，靠切段+静音；见 docs/tech/PROSODY.md）
+# Worker 可靠性：并行数、队列上限、心跳/租约判定、优雅停机、ffmpeg 超时
+JOB_WORKER_COUNT = max(1, min(16, int(os.getenv("JOB_WORKER_COUNT", "4"))))
+JOB_QUEUE_MAX_ACTIVE = max(0, int(os.getenv("JOB_QUEUE_MAX_ACTIVE", "200")))
+JOB_QUEUE_MAX_ACTIVE_PER_IP = max(0, int(os.getenv("JOB_QUEUE_MAX_ACTIVE_PER_IP", "100")))
+JOB_HEARTBEAT_INTERVAL_SECONDS = max(1, int(os.getenv("JOB_HEARTBEAT_INTERVAL_SECONDS", "15")))
+JOB_STALE_RUNNING_SECONDS = max(60, int(os.getenv("JOB_STALE_RUNNING_SECONDS", "180")))
+JOB_SWEEP_INTERVAL_SECONDS = max(5, int(os.getenv("JOB_SWEEP_INTERVAL_SECONDS", "20")))
+WORKER_SHUTDOWN_TIMEOUT_SECONDS = float(
+    os.getenv("WORKER_SHUTDOWN_TIMEOUT_SECONDS", "30")
+)
+FFMPEG_TIMEOUT_SECONDS = max(10, int(os.getenv("FFMPEG_TIMEOUT_SECONDS", "600")))
+
+# 段落切分停顿（edge 无 SSML break，靠切段+静音；见 docs/tech/PROSODY.md）
 TTS_PROSODY_ENABLED = os.getenv("TTS_PROSODY_ENABLED", "true").lower() in {
     "1",
     "true",
@@ -100,6 +149,11 @@ TTS_PAUSE_SENTENCE_MS = int(os.getenv("TTS_PAUSE_SENTENCE_MS", "380"))
 TTS_PAUSE_PARAGRAPH_MS = int(os.getenv("TTS_PAUSE_PARAGRAPH_MS", "700"))
 TTS_PAUSE_DISCLOSURE_MS = int(os.getenv("TTS_PAUSE_DISCLOSURE_MS", "550"))
 
+# 段内短句合并与章节内并发合成：减少 edge/qwen 网络往返次数
+TTS_SEGMENT_CHUNK_CHARS = max(120, min(2000, int(os.getenv("TTS_SEGMENT_CHUNK_CHARS", "560"))))
+TTS_SEGMENT_PAUSE_SPLIT_MS = max(0, int(os.getenv("TTS_SEGMENT_PAUSE_SPLIT_MS", "550")))
+TTS_SEGMENT_CONCURRENCY = max(1, min(16, int(os.getenv("TTS_SEGMENT_CONCURRENCY", "3"))))
+
 # 气口混音（自有合成 breath，非声纹；需 ffmpeg）
 TTS_BREATH_ENABLED = os.getenv("TTS_BREATH_ENABLED", "true").lower() in {
     "1",
@@ -107,9 +161,30 @@ TTS_BREATH_ENABLED = os.getenv("TTS_BREATH_ENABLED", "true").lower() in {
     "yes",
 }
 TTS_BREATH_ASSET = (os.getenv("TTS_BREATH_ASSET") or "").strip()
-TTS_BREATH_MIN_PAUSE_MS = int(os.getenv("TTS_BREATH_MIN_PAUSE_MS", "550"))
+TTS_BREATH_MIN_PAUSE_MS = int(os.getenv("TTS_BREATH_MIN_PAUSE_MS", "300"))
 TTS_BREATH_EVERY_N = max(1, int(os.getenv("TTS_BREATH_EVERY_N", "2")))
-TTS_BREATH_VOLUME = float(os.getenv("TTS_BREATH_VOLUME", "0.18"))
+TTS_BREATH_VOLUME = float(os.getenv("TTS_BREATH_VOLUME", "0.22"))
+
+# 环境白噪音（程序合成，非第三方录音；默认轻雨声，低音量 + 旁链闪避不抢人声）
+TTS_AMBIENT_ENABLED = os.getenv("TTS_AMBIENT_ENABLED", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+TTS_AMBIENT_DEFAULT = (os.getenv("TTS_AMBIENT_DEFAULT") or "rain").strip().lower()
+# 0.04~0.08 之间较自然；硬上限 0.12，避免盖过朗读
+TTS_AMBIENT_VOLUME = float(os.getenv("TTS_AMBIENT_VOLUME", "0.06"))
+TTS_AMBIENT_CHOICES: tuple[tuple[str, str], ...] = (
+    ("rain", "细雨"),
+    ("heavy_rain", "大雨"),
+    ("wind", "微风"),
+    ("ocean", "海浪"),
+    ("stream", "溪流"),
+    ("fire", "篝火"),
+    ("white", "白噪音"),
+    ("off", "关闭"),
+)
 
 AI_DISCLOSURE_ENABLED = os.getenv("AI_DISCLOSURE_ENABLED", "true").lower() in {
     "1",
@@ -126,6 +201,8 @@ PORT = int(os.getenv("PORT", "8091"))
 # 迁移期访问鉴权（统一登录中心落地前；见 docs/tech/LOGIN_CENTER_PLAN.md）
 # 配置 API_AUTH_TOKEN 后自动启用；API_AUTH_REQUIRED=1 时即使未配令牌也强制拒绝
 API_AUTH_TOKEN = (os.getenv("API_AUTH_TOKEN") or os.getenv("VIP_AUTH_TOKEN") or "").strip()
+# 可选：独立管理员令牌（敏感/高成本操作：音色删除/设计/复刻）；未配置时沿用 API_AUTH_TOKEN
+API_ADMIN_TOKEN = (os.getenv("API_ADMIN_TOKEN") or "").strip()
 API_AUTH_REQUIRED = os.getenv("API_AUTH_REQUIRED", "0").strip().lower() in {
     "1",
     "true",
@@ -142,17 +219,53 @@ API_AUTH_COOKIE_SECURE = os.getenv("API_AUTH_COOKIE_SECURE", "0").strip().lower(
     "yes",
     "on",
 }
-ENABLE_DOCS = os.getenv("ENABLE_DOCS", "1").strip().lower() in {
+# 文档默认关闭；本地需要 /docs 时显式 ENABLE_DOCS=1
+ENABLE_DOCS = os.getenv("ENABLE_DOCS", "0").strip().lower() in {
     "1",
     "true",
     "yes",
     "on",
 }
 
-# 上传限制
+# 限流（按客户端 + 凭证指纹；内存滑窗，多实例部署需换共享存储）
+RATE_LIMIT_ENABLED = os.getenv("RATE_LIMIT_ENABLED", "1").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+RATE_LIMIT_GENERAL_PER_MINUTE = max(1, int(os.getenv("RATE_LIMIT_GENERAL_PER_MINUTE", "600")))
+RATE_LIMIT_EXPENSIVE_PER_MINUTE = max(
+    1, int(os.getenv("RATE_LIMIT_EXPENSIVE_PER_MINUTE", "120"))
+)
+
+# 每日 TTS 字符预算（0 = 不限制；付费引擎给保守默认值）
+TTS_DAILY_CHAR_LIMITS = {
+    "edge": max(0, int(os.getenv("EDGE_DAILY_CHAR_LIMIT", "2000000"))),
+    "qwen": max(0, int(os.getenv("QWEN_DAILY_CHAR_LIMIT", "200000"))),
+    "cosyvoice": max(0, int(os.getenv("COSYVOICE_DAILY_CHAR_LIMIT", "200000"))),
+    "mock": max(0, int(os.getenv("MOCK_DAILY_CHAR_LIMIT", "0"))),
+}
+
+# 上传/请求体/外部响应硬上限
 MAX_UPLOAD_FILES = max(1, int(os.getenv("MAX_UPLOAD_FILES", "50")))
 MAX_UPLOAD_TOTAL_BYTES = max(
     1024 * 1024, int(float(os.getenv("MAX_UPLOAD_TOTAL_MB", "200")) * 1024 * 1024)
+)
+MAX_REQUEST_BODY_BYTES = max(
+    1024, int(float(os.getenv("MAX_REQUEST_BODY_MB", "2")) * 1024 * 1024)
+)
+MAX_PROVIDER_AUDIO_BYTES = max(
+    1024 * 1024,
+    int(float(os.getenv("MAX_PROVIDER_AUDIO_MB", "30")) * 1024 * 1024),
+)
+MAX_VOICE_PREVIEW_BYTES = max(
+    1024 * 1024,
+    int(float(os.getenv("MAX_VOICE_PREVIEW_MB", "5")) * 1024 * 1024),
+)
+MAX_BOOK_COVER_BYTES = max(
+    1024 * 1024,
+    int(float(os.getenv("MAX_BOOK_COVER_MB", "8")) * 1024 * 1024),
 )
 
 # 额外允许的文稿根目录（逗号分隔，相对仓库根或绝对路径）

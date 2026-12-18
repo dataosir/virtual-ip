@@ -63,6 +63,7 @@ def enqueue_batch(
     manuscript_dir: Path | None = None,
     manuscript_paths: list[Path] | None = None,
     tts_provider: str | None = None,
+    ambient: str | None = None,
     voice_id: str | None = None,
     reading_style: str | None = None,
     force: bool = False,
@@ -134,6 +135,7 @@ def enqueue_batch(
                 ip_id=ip_id,
                 manuscript_path=str(path),
                 tts_provider=tts_provider,
+                ambient=ambient,
                 voice_id=voice_id,
                 reading_style=reading_style,
                 default_rights_kind=default_rights_kind,
@@ -146,6 +148,15 @@ def enqueue_batch(
                     "manuscript_path": str(path),
                     "reason": "job_pending",
                     "job_id": exc.job_id,
+                }
+            )
+            continue
+        except job_store.QueueLimitError as exc:
+            skipped.append(
+                {
+                    "manuscript_path": str(path),
+                    "reason": "queue_full",
+                    "detail": str(exc),
                 }
             )
             continue

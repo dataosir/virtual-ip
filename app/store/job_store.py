@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal
 
 from app.config import ensure_dirs
@@ -23,6 +25,14 @@ class DuplicateActiveJobError(RuntimeError):
         super().__init__(f"该文稿已有进行中的任务（job_id={self.job_id}），请勿重复提交")
 
 
+class QueueLimitError(RuntimeError):
+    """队列中/合成中的任务数量达到上限。"""
+
+
+_schema_ready: set[str] = set()
+_schema_lock = threading.Lock()
+
+
 def _db_path():
     return episode_store.DB_PATH
 
@@ -33,42 +43,50 @@ def _now() -> str:
 
 def _connect() -> sqlite3.Connection:
     ensure_dirs()
-    conn = sqlite3.connect(_db_path(), timeout=30)
+    path = Path(_db_path())
+    conn = sqlite3.connect(path, timeout=30)
     conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS produce_jobs (
-            id TEXT PRIMARY KEY,
-            ip_id TEXT NOT NULL,
-            manuscript_path TEXT NOT NULL,
-            tts_provider TEXT NOT NULL DEFAULT '',
-            status TEXT NOT NULL,
-            error TEXT NOT NULL DEFAULT '',
-            episode_id TEXT NOT NULL DEFAULT '',
-            title TEXT NOT NULL DEFAULT '',
-            audio_path TEXT NOT NULL DEFAULT '',
-            export_dir TEXT NOT NULL DEFAULT '',
-            upload_guide_path TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            started_at TEXT NOT NULL DEFAULT '',
-            finished_at TEXT NOT NULL DEFAULT ''
-        )
-        """
-    )
-    _migrate(conn)
-    try:
-        conn.execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_produce_jobs_active
-            ON produce_jobs(ip_id, manuscript_path)
-            WHERE status IN ('queued', 'running')
-            """
-        )
-    except (sqlite3.IntegrityError, sqlite3.OperationalError):
-        # 旧库若已有重复活跃任务，仍由应用层去重兜底
-        pass
-    conn.commit()
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    key = str(path.resolve())
+    with _schema_lock:
+        if key not in _schema_ready:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS produce_jobs (
+                    id TEXT PRIMARY KEY,
+                    ip_id TEXT NOT NULL,
+                    manuscript_path TEXT NOT NULL,
+                    tts_provider TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL,
+                    error TEXT NOT NULL DEFAULT '',
+                    episode_id TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL DEFAULT '',
+                    audio_path TEXT NOT NULL DEFAULT '',
+                    export_dir TEXT NOT NULL DEFAULT '',
+                    upload_guide_path TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    started_at TEXT NOT NULL DEFAULT '',
+                    finished_at TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            _migrate(conn)
+            try:
+                conn.execute(
+                    """
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_produce_jobs_active
+                    ON produce_jobs(ip_id, manuscript_path)
+                    WHERE status IN ('queued', 'running')
+                    """
+                )
+            except (sqlite3.IntegrityError, sqlite3.OperationalError):
+                # 旧库若已有重复活跃任务，仍由应用层去重兜底
+                pass
+            conn.commit()
+            _schema_ready.add(key)
     return conn
 
 
@@ -78,6 +96,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     }
     additions = {
         "voice_id": "TEXT NOT NULL DEFAULT ''",
+        "ambient": "TEXT NOT NULL DEFAULT ''",
         "default_rights_kind": "TEXT NOT NULL DEFAULT ''",
         "default_rights_source": "TEXT NOT NULL DEFAULT ''",
         "reading_style": "TEXT NOT NULL DEFAULT ''",
@@ -107,6 +126,7 @@ def create_job(
     ip_id: str,
     manuscript_path: str,
     tts_provider: str | None = None,
+    ambient: str | None = None,
     voice_id: str | None = None,
     default_rights_kind: str | None = None,
     default_rights_source: str | None = None,
@@ -119,27 +139,52 @@ def create_job(
     if existing is not None:
         raise DuplicateActiveJobError(existing)
 
-    from app.config import JOB_MAX_RETRIES
+    from app.config import (
+        JOB_MAX_RETRIES,
+        JOB_QUEUE_MAX_ACTIVE,
+        JOB_QUEUE_MAX_ACTIVE_PER_IP,
+    )
 
     job_id = uuid.uuid4().hex
     now = _now()
     retries = JOB_MAX_RETRIES if max_retries is None else max(0, int(max_retries))
     try:
         with _connect() as conn:
+            if JOB_QUEUE_MAX_ACTIVE > 0:
+                active_total = conn.execute(
+                    "SELECT COUNT(*) AS n FROM produce_jobs WHERE status IN ('queued','running')"
+                ).fetchone()
+                if int(active_total["n"] or 0) >= JOB_QUEUE_MAX_ACTIVE:
+                    raise QueueLimitError(
+                        f"任务队列已满（上限 {JOB_QUEUE_MAX_ACTIVE}），请稍后再试"
+                    )
+            if JOB_QUEUE_MAX_ACTIVE_PER_IP > 0:
+                active_ip = conn.execute(
+                    """
+                    SELECT COUNT(*) AS n FROM produce_jobs
+                    WHERE ip_id=? AND status IN ('queued','running')
+                    """,
+                    (ip_id,),
+                ).fetchone()
+                if int(active_ip["n"] or 0) >= JOB_QUEUE_MAX_ACTIVE_PER_IP:
+                    raise QueueLimitError(
+                        f"当前 IP 任务队列已满（上限 {JOB_QUEUE_MAX_ACTIVE_PER_IP}），请稍后再试"
+                    )
             conn.execute(
                 """
                 INSERT INTO produce_jobs (
-                    id, ip_id, manuscript_path, tts_provider, status,
+                    id, ip_id, manuscript_path, tts_provider, ambient, status,
                     voice_id, default_rights_kind, default_rights_source,
                     reading_style, book_id, trace_id, max_retries,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job_id,
                     ip_id,
                     manuscript_path,
                     tts_provider or "",
+                    ambient or "",
                     voice_id or "",
                     default_rights_kind or "",
                     default_rights_source or "",
@@ -276,6 +321,108 @@ def list_jobs(
     return [_row_to_dict(r) for r in rows]
 
 
+def delete_jobs_for_book(ip_id: str, book_id: str) -> tuple[int, list[dict[str, Any]]]:
+    """原子删除某本书关联的任务；若仍有排队/运行中任务则拒绝并返回其数量。"""
+    if not _db_path().is_file():
+        return 0, []
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT * FROM produce_jobs WHERE ip_id=? AND book_id=?",
+            (ip_id, book_id),
+        ).fetchall()
+        jobs = [_row_to_dict(r) for r in rows]
+        active = sum(
+            1 for job in jobs if job.get("status") in {"queued", "running"}
+        )
+        if active:
+            conn.rollback()
+            return active, jobs
+        conn.execute(
+            "DELETE FROM produce_jobs WHERE ip_id=? AND book_id=?",
+            (ip_id, book_id),
+        )
+        conn.commit()
+    return 0, jobs
+
+
+def export_dir_in_use(ip_id: str, export_dir: str) -> bool:
+    if not export_dir or not _db_path().is_file():
+        return False
+    prefix = export_dir.rstrip("/\\") + "/%"
+    with _connect() as conn:
+        row = conn.execute(
+            """
+            SELECT 1 FROM produce_jobs
+            WHERE ip_id=? AND (export_dir=? OR audio_path LIKE ?)
+            LIMIT 1
+            """,
+            (ip_id, export_dir, prefix),
+        ).fetchone()
+    return row is not None
+
+
+def cleanup_jobs(
+    *,
+    statuses: tuple[str, ...],
+    ip_id: str | None = None,
+    book_id: str | None = None,
+) -> int:
+    """按状态/范围删除历史任务记录（仅记录，不删除已导出音频）。"""
+    allowed = tuple(s for s in statuses if s in {"succeeded", "failed", "queued", "running"})
+    if not allowed or not _db_path().is_file():
+        return 0
+    placeholders = ",".join("?" for _ in allowed)
+    clauses = [f"status IN ({placeholders})"]
+    params: list[Any] = list(allowed)
+    if ip_id:
+        clauses.append("ip_id=?")
+        params.append(ip_id)
+    if book_id:
+        clauses.append("book_id=?")
+        params.append(book_id)
+    where = " AND ".join(clauses)
+    with _connect() as conn:
+        cur = conn.execute(f"DELETE FROM produce_jobs WHERE {where}", params)
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
+def cancel_queued_jobs(
+    *,
+    ip_id: str | None = None,
+    book_id: str | None = None,
+) -> int:
+    """将排队中的任务标记为失败（手动取消），正在合成的任务不受影响。"""
+    if not _db_path().is_file():
+        return 0
+    now = _now()
+    clauses = ["status='queued'"]
+    params: list[Any] = []
+    if ip_id:
+        clauses.append("ip_id=?")
+        params.append(ip_id)
+    if book_id:
+        clauses.append("book_id=?")
+        params.append(book_id)
+    where = " AND ".join(clauses)
+    with _connect() as conn:
+        cur = conn.execute(
+            f"""
+            UPDATE produce_jobs SET
+                status='failed',
+                error='已手动取消',
+                next_retry_at='',
+                finished_at=?,
+                updated_at=?
+            WHERE {where}
+            """,
+            (now, now, *params),
+        )
+        conn.commit()
+        return int(cur.rowcount or 0)
+
+
 def jobs_overview(
     *,
     status: str | None = None,
@@ -326,9 +473,13 @@ def jobs_overview(
 
 
 def claim_next() -> dict[str, Any] | None:
-    """领取最早一条到期的 queued → running；无到期任务返回 None。"""
+    """领取最早一条到期的 queued → running；无到期任务返回 None。
+
+    使用 BEGIN IMMEDIATE，保证多 worker 并发领取时不会双领同一任务。
+    """
     now = _now()
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             """
             SELECT id FROM produce_jobs
@@ -340,12 +491,14 @@ def claim_next() -> dict[str, Any] | None:
             (now,),
         ).fetchone()
         if row is None:
+            conn.commit()
             return None
         job_id = row["id"]
         cur = conn.execute(
             """
             UPDATE produce_jobs
-            SET status='running', started_at=?, updated_at=?, next_retry_at=''
+            SET status='running', error='', started_at=?, updated_at=?,
+                next_retry_at=''
             WHERE id=? AND status='queued'
             """,
             (now, now, job_id),
@@ -476,6 +629,62 @@ def mark_audio_missing_failed(job_id: str, audio_path: str) -> dict[str, Any]:
     return job
 
 
+def touch_running_job(job_id: str) -> bool:
+    """Worker 心跳：刷新 running 任务的 updated_at，避免被误判为卡死。"""
+    if not _db_path().is_file():
+        return False
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE produce_jobs SET updated_at=? WHERE id=? AND status='running'",
+            (_now(), job_id),
+        )
+        conn.commit()
+        return cur.rowcount == 1
+
+
+def count_active_jobs(*, ip_id: str | None = None) -> int:
+    if not _db_path().is_file():
+        return 0
+    where = "status IN ('queued','running')"
+    params: list[Any] = []
+    if ip_id:
+        where += " AND ip_id=?"
+        params.append(ip_id)
+    with _connect() as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM produce_jobs WHERE {where}", params
+        ).fetchone()
+    return int(row["n"] or 0) if row else 0
+
+
+# 可自动重开的瞬时失败（网络/重启）；权利/预算等永久错误不自动重试
+TRANSIENT_FAILURE_MARKERS: tuple[str, ...] = (
+    "服务重启",
+    "超时残留",
+    "已自动重新排队",
+    "Cannot connect",
+    "Connection timeout",
+    "Timeout on reading",
+    "未返回音频",
+    "无法连接微软",
+    "without sending any audio",
+    "ssl:",
+    "合成过慢",
+    "服务繁忙",
+)
+
+
+def is_transient_failure(error: str | None) -> bool:
+    text = (error or "").strip()
+    if not text:
+        return False
+    lower = text.lower()
+    for marker in TRANSIENT_FAILURE_MARKERS:
+        if marker.lower() in lower:
+            return True
+    return False
+
+
 def fail_stale_running(*, older_than_seconds: int = 3600) -> int:
     """把卡死的 running 标为失败（进程重启/崩溃后残留）。"""
     if not _db_path().is_file():
@@ -495,12 +704,99 @@ def fail_stale_running(*, older_than_seconds: int = 3600) -> int:
                 finished_at=?,
                 updated_at=?
             WHERE status='running'
-              AND COALESCE(NULLIF(started_at, ''), updated_at) < ?
+              AND COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, '')) < ?
             """,
             (msg, now, now, cutoff),
         )
         conn.commit()
         return int(cur.rowcount)
+
+
+def requeue_stale_running(*, older_than_seconds: int = 3600) -> int:
+    """卡死的 running 直接回到 queued，不计入 retry_count（服务侧中断）。"""
+    if not _db_path().is_file():
+        return 0
+    now = _now()
+    cutoff = datetime.fromtimestamp(
+        datetime.now(timezone.utc).timestamp() - max(60, older_than_seconds),
+        tz=timezone.utc,
+    ).isoformat()
+    msg = "任务中断后已自动重新排队（服务重启或心跳超时）"
+    with _connect() as conn:
+        cur = conn.execute(
+            """
+            UPDATE produce_jobs SET
+                status='queued',
+                error=?,
+                started_at='',
+                finished_at='',
+                next_retry_at='',
+                updated_at=?
+            WHERE status='running'
+              AND COALESCE(NULLIF(updated_at, ''), NULLIF(started_at, '')) < ?
+            """,
+            (msg, now, cutoff),
+        )
+        conn.commit()
+        return int(cur.rowcount)
+
+
+def reopen_transient_failures(*, limit: int = 100) -> int:
+    """把瞬时失败的任务重新打开为 queued；同一文稿若已有活跃任务则跳过。"""
+    if not _db_path().is_file():
+        return 0
+    limit = max(1, min(int(limit), 500))
+    now = _now()
+    reopened = 0
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            """
+            SELECT id, ip_id, manuscript_path, error FROM produce_jobs
+            WHERE status='failed'
+            ORDER BY updated_at ASC
+            LIMIT ?
+            """,
+            (limit * 3,),
+        ).fetchall()
+        for row in rows:
+            if reopened >= limit:
+                break
+            if not is_transient_failure(str(row["error"] or "")):
+                continue
+            active = conn.execute(
+                """
+                SELECT 1 FROM produce_jobs
+                WHERE ip_id=? AND manuscript_path=?
+                  AND status IN ('queued', 'running')
+                LIMIT 1
+                """,
+                (row["ip_id"], row["manuscript_path"]),
+            ).fetchone()
+            if active is not None:
+                continue
+            cur = conn.execute(
+                """
+                UPDATE produce_jobs SET
+                    status='queued',
+                    error=?,
+                    retry_count=0,
+                    next_retry_at='',
+                    started_at='',
+                    finished_at='',
+                    updated_at=?
+                WHERE id=? AND status='failed'
+                """,
+                (
+                    f"瞬时失败已自动重试：{(row['error'] or '')[:500]}",
+                    now,
+                    row["id"],
+                ),
+            )
+            if cur.rowcount == 1:
+                reopened += 1
+        conn.commit()
+    return reopened
 
 
 def latest_episode_statuses(ip_id: str) -> dict[str, str]:

@@ -1,0 +1,24 @@
+# 一键启动：docker compose up -d --build
+# 浏览器打开 http://127.0.0.1:8091/
+services:
+  virtual-ip:
+    build: .
+    image: virtual-ip:local
+    container_name: virtual-ip
+    ports:
+      - "${PORT:-8091}:8091"
+    env_file:
+      - .env
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8091"
+      # 容器内默认开文档，方便首次摸索；公网部署请在 .env 关掉
+      ENABLE_DOCS: "${ENABLE_DOCS:-1}"
+      JOB_WORKER_COUNT: "${JOB_WORKER_COUNT:-4}"
+      TTS_PROVIDER: "${TTS_PROVIDER:-edge}"
+    volumes:
+      # 持久化任务库、导出音频、上传书籍
+      - ./data:/app/data
+      # 可选：改 IP 人设后热生效（只读挂载）
+      - ./ips:/app/ips:ro
+    restart: unless-stopped

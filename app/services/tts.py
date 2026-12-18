@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 from app.config import (
+    FFMPEG_TIMEOUT_SECONDS,
     TTS_BREATH_ASSET,
     TTS_BREATH_ENABLED,
     TTS_BREATH_EVERY_N,
@@ -18,6 +19,9 @@ from app.config import (
     TTS_PITCH,
     TTS_PROVIDER,
     TTS_RATE,
+    TTS_SEGMENT_CHUNK_CHARS,
+    TTS_SEGMENT_CONCURRENCY,
+    TTS_SEGMENT_PAUSE_SPLIT_MS,
     TTS_VOICE,
 )
 from app.services.breath import default_breath_path, ensure_breath_asset
@@ -59,6 +63,46 @@ def _merge_segments_for_slow_tts(
         last_pause = seg.pause_after_ms
     if buf:
         out.append(ProsodySegment(text="".join(buf), pause_after_ms=last_pause))
+    return out or segments
+
+
+def _coalesce_segments_for_fast_tts(
+    segments: list[ProsodySegment],
+    *,
+    max_chars: int = 560,
+    pause_split_ms: int = 550,
+) -> list[ProsodySegment]:
+    """把句间短停顿的相邻短句合并成大块，保留段落/显式长停顿。
+
+    句内标点交给 TTS 引擎产生自然停顿；只有 >= pause_split_ms 的停顿
+    才切块并插入静音，从而把每章几十~几百次请求压到十几次。
+    """
+    if not segments:
+        return []
+    out: list[ProsodySegment] = []
+    buf: list[str] = []
+    buf_len = 0
+    pending_pause = 0
+    for seg in segments:
+        piece = seg.text.strip()
+        if not piece:
+            pending_pause = max(pending_pause, seg.pause_after_ms)
+            continue
+        must_split = (
+            pause_split_ms > 0 and pending_pause >= pause_split_ms
+        )
+        if buf and (must_split or buf_len + len(piece) > max_chars):
+            out.append(
+                ProsodySegment(text="".join(buf), pause_after_ms=pending_pause)
+            )
+            buf = []
+            buf_len = 0
+            pending_pause = 0
+        buf.append(piece)
+        buf_len += len(piece)
+        pending_pause = seg.pause_after_ms
+    if buf:
+        out.append(ProsodySegment(text="".join(buf), pause_after_ms=pending_pause))
     return out or segments
 
 
@@ -139,6 +183,20 @@ async def _synthesize_with_provider(
             before,
             len(segments),
         )
+    # edge/qwen：按句拆段会产生大量串行网络请求 → 合并短句、保留段落长停顿
+    if eng.name in {"edge", "qwen"} and len(segments) > 1:
+        before = len(segments)
+        segments = _coalesce_segments_for_fast_tts(
+            segments,
+            max_chars=TTS_SEGMENT_CHUNK_CHARS,
+            pause_split_ms=TTS_SEGMENT_PAUSE_SPLIT_MS,
+        )
+        logger.info(
+            "%s coalesce segments %s → %s",
+            eng.name,
+            before,
+            len(segments),
+        )
 
     async def _one(idx: int, seg_text: str, dest: Path) -> Path:
         return await eng.synthesize(
@@ -179,13 +237,21 @@ async def _synthesize_with_provider(
 
     with tempfile.TemporaryDirectory(prefix="vip-tts-") as tmp:
         tmp_dir = Path(tmp)
-        pieces: list[Path] = []
+        sync_limit = asyncio.Semaphore(TTS_SEGMENT_CONCURRENCY)
+
+        async def _render_audio(idx: int, seg_text: str) -> tuple[int, Path]:
+            async with sync_limit:
+                part = tmp_dir / f"part-{idx:03d}.mp3"
+                written = await _one(idx, seg_text, part)
+                # provider 可能写出 .wav；统一成可 concat 的 mp3
+                final_part = await asyncio.to_thread(
+                    _ensure_mp3, ffmpeg, written, part
+                )
+                return idx, final_part
+
+        pause_plan: dict[int, tuple[Path, int, bool]] = {}
         long_pause_idx = 0
         for idx, seg in enumerate(segments):
-            part = tmp_dir / f"part-{idx:03d}.mp3"
-            written = await _one(idx, seg.text, part)
-            # provider 可能写出 .wav；统一成可 concat 的 mp3
-            pieces.append(_ensure_mp3(ffmpeg, written, part))
             if seg.pause_after_ms > 0 and idx < len(segments) - 1:
                 pad = tmp_dir / f"silence-{idx:03d}.mp3"
                 use_breath = (
@@ -195,17 +261,51 @@ async def _synthesize_with_provider(
                 if use_breath:
                     long_pause_idx += 1
                     use_breath = long_pause_idx % TTS_BREATH_EVERY_N == 0
+                pause_plan[idx] = (pad, seg.pause_after_ms, use_breath)
+
+        async def _render_pause(
+            pad: Path, duration_ms: int, use_breath: bool
+        ) -> Path:
+            def _run() -> None:
                 if use_breath and breath_path is not None:
                     _ffmpeg_pause_with_breath(
                         ffmpeg,
                         pad,
-                        seg.pause_after_ms,
+                        duration_ms,
                         breath_path,
                         volume=TTS_BREATH_VOLUME,
                     )
                 else:
-                    _ffmpeg_silence(ffmpeg, pad, seg.pause_after_ms)
-                pieces.append(pad)
+                    _ffmpeg_silence(ffmpeg, pad, duration_ms)
+
+            await asyncio.to_thread(_run)
+            return pad
+
+        audio_tasks = [
+            asyncio.create_task(_render_audio(idx, seg.text))
+            for idx, seg in enumerate(segments)
+        ]
+        pause_tasks = [
+            asyncio.create_task(_render_pause(pad, duration_ms, use_breath))
+            for pad, duration_ms, use_breath in pause_plan.values()
+        ]
+        all_tasks = [*audio_tasks, *pause_tasks]
+        try:
+            await asyncio.gather(*audio_tasks)
+            await asyncio.gather(*pause_tasks)
+        except BaseException:
+            for task in all_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*all_tasks, return_exceptions=True)
+            raise
+
+        parts = {idx: path for idx, path in (t.result() for t in audio_tasks)}
+        pieces: list[Path] = []
+        for idx in range(len(segments)):
+            pieces.append(parts[idx])
+            if idx in pause_plan:
+                pieces.append(pause_plan[idx][0])
 
         final = out_path if out_path.suffix.lower() == ".mp3" else out_path.with_suffix(".mp3")
         _ffmpeg_concat(ffmpeg, pieces, final)
@@ -232,7 +332,9 @@ def _ensure_mp3(ffmpeg: str, src: Path, dest_mp3: Path) -> Path:
         "4",
         str(dest_mp3),
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(
+        cmd, check=True, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS
+    )
     return dest_mp3
 
 
@@ -251,7 +353,9 @@ def _ffmpeg_silence(ffmpeg: str, out_path: Path, duration_ms: int) -> None:
         "4",
         str(out_path),
     ]
-    subprocess.run(cmd, check=True, capture_output=True)
+    subprocess.run(
+        cmd, check=True, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS
+    )
 
 
 def _ffmpeg_pause_with_breath(
@@ -263,8 +367,8 @@ def _ffmpeg_pause_with_breath(
     volume: float = 0.18,
 ) -> None:
     sec = max(0.05, duration_ms / 1000.0)
-    vol = max(0.02, min(0.45, volume))
-    delay_ms = max(0, int((duration_ms - 420) / 2))
+    vol = max(0.03, min(0.35, volume))
+    delay_ms = max(0, int((duration_ms - 360) / 2))
     filter_complex = (
         f"[1:a]volume={vol:.3f},adelay={delay_ms}|{delay_ms},"
         f"apad=whole_dur={sec:.3f}[b];"
@@ -315,7 +419,9 @@ def _ffmpeg_concat(ffmpeg: str, pieces: list[Path], out_path: Path) -> None:
         str(out_path),
     ]
     try:
-        subprocess.run(cmd, check=True, capture_output=True)
+        subprocess.run(
+            cmd, check=True, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS
+        )
     except subprocess.CalledProcessError:
         cmd_re = [
             ffmpeg,
@@ -332,7 +438,9 @@ def _ffmpeg_concat(ffmpeg: str, pieces: list[Path], out_path: Path) -> None:
             "4",
             str(out_path),
         ]
-        subprocess.run(cmd_re, check=True, capture_output=True)
+        subprocess.run(
+            cmd_re, check=True, capture_output=True, timeout=FFMPEG_TIMEOUT_SECONDS
+        )
 
 
 def synthesize_sync(

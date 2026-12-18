@@ -29,9 +29,14 @@ class HealthResponse(BaseModel):
     version: str
     tts_provider: str = ""
     jobs: JobCounts = Field(default_factory=JobCounts)
+    workers: int = 0
+    worker_target: int = 0
     ffmpeg_available: bool = False
     breath_enabled: bool = False
+    ambient_enabled: bool = False
+    ambient_choices: list[dict[str, str]] = Field(default_factory=list)
     voices: list[str] = Field(default_factory=list)
+    voice_choices: list[dict[str, str]] = Field(default_factory=list)
     reading_presets: list[dict[str, str]] = Field(default_factory=list)
     tts_providers: list[str] = Field(default_factory=list)
     tts: dict = Field(default_factory=dict)
@@ -45,12 +50,16 @@ class ProduceRequest(BaseModel):
     tts_provider: str | None = Field(
         default=None, description="覆盖 TTS_PROVIDER：edge | cosyvoice | mock"
     )
+    ambient: str | None = Field(
+        default=None,
+        description="环境白噪音：rain | wind | off；空则用服务端默认（轻雨声）",
+    )
     voice_id: str | None = Field(
         default=None, description="覆盖音色（edge 公开合成音，非声纹克隆）"
     )
     reading_style: str | None = Field(
         default=None,
-        description="朗读预设：gentle_girl | warm_friend | literary | neutral；空则用 IP YAML",
+        description="朗读预设 id（见 /api/health 的 reading_presets）；空则用 IP YAML",
     )
     default_rights_kind: str | None = Field(
         default=None, description="文稿无 rights 时默认 kind"
@@ -68,6 +77,7 @@ class ProduceBatchRequest(BaseModel):
     manuscript_dir: str | None = None
     manuscript_paths: list[str] = Field(default_factory=list)
     tts_provider: str | None = None
+    ambient: str | None = None
     voice_id: str | None = None
     reading_style: str | None = None
     force: bool = False
@@ -98,6 +108,7 @@ class ComposeRequest(BaseModel):
     text: str = Field(..., min_length=1, description="口播正文")
     title: str | None = Field(default=None, description="可选标题；默认取正文首行或「口述」")
     tts_provider: str | None = None
+    ambient: str | None = None
     voice_id: str | None = None
     reading_style: str | None = None
     default_rights_kind: str | None = "original"
@@ -120,6 +131,7 @@ class PreviewRequest(BaseModel):
     text: str = Field(..., min_length=1)
     voice_id: str | None = None
     reading_style: str | None = None
+    ambient: str | None = None
     tts_provider: str | None = Field(
         default=None,
         description="默认 edge（快）；一般不必传",
@@ -151,6 +163,7 @@ class JobStatusResponse(BaseModel):
     ip_id: str
     manuscript_path: str
     tts_provider: str = ""
+    ambient: str = ""
     voice_id: str = ""
     reading_style: str = ""
     book_id: str = ""
@@ -190,8 +203,29 @@ class JobListResponse(BaseModel):
     summary: JobSummary = Field(default_factory=JobSummary)
 
 
+class JobCleanupRequest(BaseModel):
+    mode: Literal["finished", "failed", "succeeded", "cancel_queued"] = "finished"
+    ip_id: str | None = None
+    book_id: str | None = None
+
+
+class BookChapterUpdate(BaseModel):
+    episode_id: str = Field(..., min_length=1, max_length=160)
+    title: str = Field(..., min_length=1, max_length=200)
+
+
+class BookChapterContentRequest(BaseModel):
+    content: str = Field(..., max_length=10_000_000)
+
+
+class BookUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    chapters: list[BookChapterUpdate] | None = None
+
+
 class BookEnqueueRequest(BaseModel):
     tts_provider: str | None = None
+    ambient: str | None = None
     voice_id: str | None = None
     reading_style: str | None = None
     force: bool = False

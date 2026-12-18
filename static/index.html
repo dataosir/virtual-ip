@@ -173,7 +173,10 @@
     .workspace {
       display: grid;
       grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-      gap: clamp(1rem, 2vw, 1.35rem);
+      grid-template-areas:
+        "composer tasks"
+        "books tasks";
+      gap: 1rem;
       align-items: start;
     }
 
@@ -186,8 +189,25 @@
       -webkit-backdrop-filter: blur(22px) saturate(180%);
     }
     .composer {
+      grid-area: composer;
       padding: 0.85rem;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .tasks-panel {
+      grid-area: tasks;
+      position: sticky;
+      top: 0.9rem;
+      align-self: start;
+      display: flex;
+      flex-direction: column;
+      max-height: calc(100dvh - 1.8rem);
+    }
+    .tasks-panel #jobBox {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-right: 0.15rem;
     }
     .composer:focus-within {
       border-color: rgba(0, 113, 227, 0.38);
@@ -349,6 +369,12 @@
       color: var(--muted);
     }
     label.field.span2 { grid-column: 1 / -1; }
+    .field-help {
+      font-size: 0.72rem;
+      font-weight: 400;
+      color: var(--muted);
+      line-height: 1.35;
+    }
     select, input[type="text"] {
       font: inherit;
       font-size: 0.88rem;
@@ -436,6 +462,15 @@
       background: var(--accent-soft);
       color: var(--accent);
     }
+    .job-tools select {
+      border: 1px solid var(--line);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 0.35rem 1.7rem 0.35rem 0.65rem;
+      border-radius: 999px;
+    }
 
     .job-filters {
       display: flex;
@@ -467,12 +502,12 @@
     }
     .job-filters button { margin-left: auto; }
 
-    .job-list { display: flex; flex-direction: column; gap: 0.6rem; }
+    .job-list { display: flex; flex-direction: column; gap: 0.45rem; }
     .job {
       background: var(--surface-solid);
       border: 1px solid var(--line);
-      border-radius: 16px;
-      padding: 0.85rem 0.95rem;
+      border-radius: 14px;
+      padding: 0.62rem 0.75rem;
       transition: border-color 0.18s ease, box-shadow 0.18s ease;
     }
     .job:hover {
@@ -499,14 +534,16 @@
     }
     .job-name {
       font-weight: 600;
-      font-size: 0.92rem;
+      font-size: 0.88rem;
+      line-height: 1.35;
       letter-spacing: -0.01em;
       word-break: break-all;
     }
     .job-meta {
       color: var(--tertiary);
-      font-size: 0.76rem;
-      margin-top: 0.18rem;
+      font-size: 0.73rem;
+      line-height: 1.35;
+      margin-top: 0.1rem;
       font-variant-numeric: tabular-nums;
     }
     .badge {
@@ -534,30 +571,32 @@
       animation: pulse 1.4s ease-in-out infinite;
     }
     .job-err {
-      margin-top: 0.55rem;
-      padding: 0.5rem 0.65rem;
-      border-radius: 10px;
+      margin-top: 0.38rem;
+      padding: 0.38rem 0.52rem;
+      border-radius: 8px;
       background: var(--warn-soft);
-      font-size: 0.8rem;
+      font-size: 0.75rem;
       color: var(--warn);
-      line-height: 1.45;
+      line-height: 1.4;
       word-break: break-word;
+      max-height: 4.8rem;
+      overflow-y: auto;
     }
     .job-err a { color: inherit; }
     .job-ops {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.35rem;
-      margin-top: 0.65rem;
+      gap: 0.25rem;
+      margin-top: 0.42rem;
     }
     .job-ops a, .job-ops button.linkish {
       display: inline-flex;
       align-items: center;
-      font-size: 0.8rem;
+      font-size: 0.76rem;
       font-weight: 500;
       color: var(--accent);
       text-decoration: none;
-      padding: 0.34rem 0.7rem;
+      padding: 0.26rem 0.56rem;
       border-radius: 999px;
       background: var(--accent-soft);
       transition: background 0.15s ease;
@@ -572,6 +611,310 @@
       padding: 2.5rem 1rem;
       border: 1px dashed var(--line-strong);
       border-radius: 16px;
+    }
+    .books-panel {
+      grid-area: books;
+      margin-top: 0;
+      min-width: 0;
+    }
+    .books-panel .job-list {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+      align-items: start;
+      gap: 0.55rem;
+    }
+    .books-panel .job { padding: 0.65rem 0.78rem; }
+    .books-panel .job-top { align-items: center; }
+    .book-head { display: flex; align-items: flex-start; gap: 0.55rem; min-width: 0; }
+    .book-head > div { min-width: 0; }
+    .book-cover-thumb {
+      flex: 0 0 auto;
+      width: 2.5rem;
+      height: 3.45rem;
+      object-fit: cover;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--fill);
+    }
+    .books-panel .book-chapters { grid-column: 1 / -1; }
+    .book-progress {
+      height: 4px;
+      margin-top: 0.42rem;
+      border-radius: 999px;
+      background: var(--fill);
+      overflow: hidden;
+    }
+    .book-progress > span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .book-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.28rem;
+      margin-top: 0.4rem;
+    }
+    .book-chapters {
+      margin-top: 0.55rem;
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+    .chapter-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      max-height: 20rem;
+      overflow: auto;
+      padding-right: 0.12rem;
+    }
+    .chapter-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.3rem 0.5rem;
+      padding: 0.36rem 0.5rem;
+      border-radius: 9px;
+      background: var(--fill);
+    }
+    .chapter-main { min-width: 10rem; flex: 1 1 14rem; }
+    .chapter-name { font-size: 0.79rem; line-height: 1.35; font-weight: 500; color: var(--ink); word-break: break-all; }
+    .chapter-meta { font-size: 0.7rem; line-height: 1.35; color: var(--tertiary); margin-top: 0.04rem; }
+    .chapter-ops { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; }
+    .chapter-ops a, .chapter-ops button.linkish {
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--accent);
+      text-decoration: none;
+      padding: 0.2rem 0.46rem;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      transition: background 0.15s ease;
+    }
+    .chapter-ops a:hover, .chapter-ops button.linkish:hover { background: var(--accent-soft-hover); }
+    .chapter-ops button:disabled { opacity: 0.45; cursor: wait; }
+    button.linkish.danger { color: var(--warn); }
+    button.linkish.danger:hover { background: var(--warn-soft); }
+    .chapter-err {
+      flex: 1 1 100%;
+      padding: 0.4rem 0.5rem;
+      border-radius: 8px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 0.74rem;
+      word-break: break-word;
+    }
+
+    .book-edit-dialog {
+      border: 1px solid var(--line-strong);
+      border-radius: 18px;
+      padding: 0;
+      width: min(100% - 1.5rem, 46rem);
+      max-height: min(86dvh, 54rem);
+      background: var(--surface-solid);
+      color: var(--ink);
+      box-shadow: var(--shadow-float);
+    }
+    .book-edit-dialog::backdrop {
+      background: rgba(0, 0, 0, 0.35);
+      backdrop-filter: blur(2px);
+    }
+    .book-edit-form {
+      display: flex;
+      flex-direction: column;
+      gap: 0.62rem;
+      padding: 1rem 1.1rem;
+      max-height: inherit;
+    }
+    .book-edit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+    .book-edit-head h2 { margin: 0; font-size: 1rem; }
+    .book-edit-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.28rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .book-edit-field input,
+    .book-edit-row input {
+      width: 100%;
+      font: inherit;
+      font-size: 0.86rem;
+      color: var(--ink);
+      background: var(--surface-solid);
+      border: 1px solid var(--line-strong);
+      border-radius: 9px;
+      padding: 0.45rem 0.6rem;
+    }
+    .book-edit-field input:focus,
+    .book-edit-row input:focus {
+      outline: 2px solid var(--accent-soft);
+      border-color: var(--accent);
+    }
+    .book-edit-chapters-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .book-edit-chapters {
+      display: flex;
+      flex-direction: column;
+      gap: 0.32rem;
+      overflow-y: auto;
+      min-height: 4rem;
+      max-height: 48dvh;
+      padding-right: 0.15rem;
+    }
+    .book-edit-row {
+      display: grid;
+      grid-template-columns: 2.1rem minmax(0, 1fr) auto auto;
+      align-items: center;
+      gap: 0.3rem;
+    }
+    .book-edit-num {
+      font-size: 0.72rem;
+      color: var(--tertiary);
+      font-variant-numeric: tabular-nums;
+    }
+    .book-edit-row button {
+      font-size: 0.74rem;
+      padding: 0.3rem 0.45rem;
+      border-radius: 8px;
+    }
+    .book-edit-actions {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 0.4rem;
+      margin-top: 0.1rem;
+    }
+    .book-edit-actions button.primary {
+      padding: 0.5rem 1rem;
+      font-size: 0.84rem;
+    }
+
+    .chapter-edit-dialog {
+      width: min(100% - 1.5rem, 58rem);
+      max-height: min(88dvh, 56rem);
+    }
+    .chapter-edit-dialog .book-edit-form {
+      height: min(86dvh, 54rem);
+      max-height: none;
+    }
+    .chapter-edit-heading-copy { min-width: 0; }
+    .chapter-edit-hint {
+      margin-top: 0.12rem;
+      font-size: 0.76rem;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .chapter-edit-content {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      resize: none;
+      font: inherit;
+      font-size: 0.9rem;
+      line-height: 1.65;
+      color: var(--ink);
+      background: var(--surface-solid);
+      border: 1px solid var(--line-strong);
+      border-radius: 10px;
+      padding: 0.65rem 0.75rem;
+      white-space: pre-wrap;
+    }
+    .chapter-edit-content:focus {
+      outline: 2px solid var(--accent-soft);
+      border-color: var(--accent);
+    }
+    .chapter-edit-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 0.4rem;
+    }
+    .chapter-edit-actions .muted {
+      margin-right: auto;
+      font-size: 0.74rem;
+    }
+    .chapter-edit-actions button.primary {
+      padding: 0.5rem 0.9rem;
+      font-size: 0.82rem;
+    }
+
+    .toast-stack {
+      position: fixed;
+      top: max(0.85rem, env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      width: min(100% - 1.5rem, 34rem);
+      pointer-events: none;
+    }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      gap: 0.55rem;
+      padding: 0.7rem 0.65rem 0.7rem 0.85rem;
+      border-radius: 14px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-solid);
+      color: var(--ink);
+      box-shadow: var(--shadow-float);
+      font-size: 0.84rem;
+      line-height: 1.45;
+      animation: toast-in 0.2s ease both;
+    }
+    .toast.err { border-color: rgba(215, 0, 21, 0.38); }
+    .toast-body { flex: 1 1 auto; min-width: 0; }
+    .toast-title {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 0.12rem;
+    }
+    .toast.err .toast-title { color: var(--warn); }
+    .toast-msg {
+      word-break: break-word;
+      user-select: text;
+    }
+    .toast-close {
+      flex: 0 0 auto;
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font: inherit;
+      font-size: 1.05rem;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0.15rem 0.3rem;
+      border-radius: 8px;
+    }
+    .toast-close:hover { background: var(--fill); color: var(--ink); }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateY(-0.4rem); }
+      to { opacity: 1; transform: none; }
     }
 
     .player-dock {
@@ -619,7 +962,18 @@
     }
 
     @media (max-width: 880px) {
-      .workspace { grid-template-columns: 1fr; }
+      .workspace {
+        grid-template-columns: 1fr;
+        grid-template-areas:
+          "composer"
+          "tasks"
+          "books";
+      }
+      .tasks-panel {
+        position: static;
+        max-height: none;
+      }
+      .tasks-panel #jobBox { max-height: 24rem; }
     }
     @media (max-width: 640px) {
       main {
@@ -670,6 +1024,7 @@
         <p class="lead">输入文稿，先试听音色，再整段合成；也可上传已切好的章节。</p>
       </div>
       <div class="hero-side">
+        <a class="nav-link" href="#books">书籍管理 ↓</a>
         <a class="nav-link" href="/tasks">任务管理 →</a>
         <p class="conn" id="conn"></p>
       </div>
@@ -705,24 +1060,42 @@
         <details class="more" id="more">
           <summary>更多选项</summary>
           <div class="more-grid">
-            <label class="field">IP
+            <label class="field">IP（数字人身份）
               <select id="ipId"></select>
+              <span class="field-help">朗读用的人设与默认音色；demo-reader 是默认 IP「砚书」</span>
             </label>
             <label class="field">朗读风格
               <select id="readingStyle"></select>
+              <span class="field-help">控制语速、音高与停顿，按内容体裁选择</span>
             </label>
             <label class="field">音色
               <select id="voiceId"></select>
+              <span class="field-help">微软公开合成音色，非真人声纹克隆</span>
+            </label>
+            <label class="field">环境白噪音
+              <select id="ambient">
+                <option value="rain" selected>细雨（轻）</option>
+                <option value="heavy_rain">大雨</option>
+                <option value="wind">微风（轻）</option>
+                <option value="ocean">海浪</option>
+                <option value="stream">溪流</option>
+                <option value="fire">篝火</option>
+                <option value="white">白噪音</option>
+                <option value="off">关闭</option>
+              </select>
+              <span class="field-help">低音量并自动压低，不抢人声</span>
             </label>
             <label class="field">默认权利
               <select id="rightsKind">
-                <option value="original">自有 original</option>
-                <option value="public_domain">公版 public_domain</option>
-                <option value="licensed">已授权 licensed</option>
+                <option value="original">自有原创（original）</option>
+                <option value="public_domain">公版（public_domain）</option>
+                <option value="licensed">已获授权（licensed）</option>
               </select>
+              <span class="field-help">original=自己写/自制；public_domain=版权已过期；licensed=已取得授权</span>
             </label>
             <label class="field span2">权利来源
-              <input type="text" id="rightsSource" placeholder="如：自撰（可留空）" />
+              <input type="text" id="rightsSource" placeholder="如：自撰、公版书名、授权方（可留空）" />
+              <span class="field-help">记录文本来源，便于合规留档；不确定版权时请勿合成</span>
             </label>
             <label class="check">
               <input type="checkbox" id="force" />
@@ -733,7 +1106,7 @@
         <p class="status" id="uploadStatus" role="status"></p>
       </section>
 
-      <section class="panel" aria-labelledby="tasks-title">
+      <section class="panel tasks-panel" aria-labelledby="tasks-title">
         <div class="panel-head">
           <div class="panel-title">
             <h2 id="tasks-title">最近任务</h2>
@@ -759,17 +1132,80 @@
               <option value="">全部书籍 / 单篇</option>
             </select>
           </label>
+          <button type="button" class="linkish" id="btnDownloadCover" hidden>下载书籍封面</button>
           <button type="button" class="linkish" id="btnResetFilters" hidden>重置筛选</button>
         </div>
         <div id="jobBox" class="empty">还没有任务</div>
       </section>
+
+    <section class="panel books-panel" id="books" aria-labelledby="books-title">
+      <div class="panel-head">
+        <div class="panel-title">
+          <h2 id="books-title">书籍管理</h2>
+          <span class="muted" id="booksHint"></span>
+        </div>
+        <div class="job-tools">
+          <select id="bookStatusFilter" title="按生成状态筛选书籍">
+            <option value="">全部书籍</option>
+            <option value="completed">仅已完成</option>
+            <option value="incomplete">未完成</option>
+            <option value="failed">有失败</option>
+          </select>
+          <button type="button" class="linkish" id="btnExportCompletedBooks" title="把当前 IP 下所有已完成的书籍按书分目录打包为一个 zip">打包下载已完成</button>
+          <button type="button" class="linkish" id="btnRefreshBooks">刷新书籍</button>
+        </div>
+      </div>
+      <p class="status" id="booksStatus" role="status"></p>
+      <div id="booksBox" class="empty">还没有书籍，上传整本 .epub / .txt / .md 后会自动保存到这里</div>
+    </section>
     </div>
 
+    <div id="toastStack" class="toast-stack"></div>
     <div class="player-dock" id="playerDock">
       <div class="player-title" id="playerTitle"></div>
       <audio id="player" controls></audio>
     </div>
   </main>
+  <dialog id="bookEditDialog" class="book-edit-dialog" aria-labelledby="bookEditHeading">
+    <form id="bookEditForm" class="book-edit-form">
+      <div class="book-edit-head">
+        <h2 id="bookEditHeading">编辑书籍信息</h2>
+        <button type="button" class="linkish" id="bookEditClose">关闭</button>
+      </div>
+      <label class="book-edit-field">书籍名称
+        <input id="bookEditTitle" type="text" maxlength="200" autocomplete="off" required>
+      </label>
+      <div class="book-edit-chapters-head">
+        <span>章节名称与顺序</span>
+        <span class="muted" id="bookEditChapterHint"></span>
+      </div>
+      <div id="bookEditChapters" class="book-edit-chapters"></div>
+      <p class="status" id="bookEditStatus" role="status"></p>
+      <div class="book-edit-actions">
+        <button type="button" class="linkish" id="bookEditCancel">取消</button>
+        <button type="submit" class="primary" id="bookEditSave">保存修改</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="chapterEditDialog" class="book-edit-dialog chapter-edit-dialog" aria-labelledby="chapterEditHeading">
+    <form id="chapterEditForm" class="book-edit-form">
+      <div class="book-edit-head">
+        <div class="chapter-edit-heading-copy">
+          <h2 id="chapterEditHeading">编辑章节内容</h2>
+          <div class="chapter-edit-hint" id="chapterEditHint"></div>
+        </div>
+        <button type="button" class="linkish" id="chapterEditClose">关闭</button>
+      </div>
+      <textarea id="chapterEditContent" class="chapter-edit-content" spellcheck="false" placeholder="输入章节正文…"></textarea>
+      <p class="status" id="chapterEditStatus" role="status"></p>
+      <div class="chapter-edit-actions">
+        <span class="muted" id="chapterEditCount"></span>
+        <button type="button" class="linkish" id="chapterEditCancel">取消</button>
+        <button type="submit" class="primary" id="chapterEditSave">保存内容</button>
+        <button type="button" class="primary" id="chapterEditSaveRun">保存并重新生成本章</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/auth.js"></script>
   <script>
     const $ = (id) => document.getElementById(id);
@@ -779,8 +1215,54 @@
     let refreshInFlight = null;
     let refreshQueued = false;
     let playerShown = false;
+    let bookCovers = new Map();
+    let booksFingerprint = "";
+    let booksInFlight = null;
+    let latestBooks = [];
+    const expandedBooks = new Set();
+    const bookDetailsCache = new Map();
+    const bookDetailLoading = new Map();
+
+    function showToast(message, isError = false) {
+      const text = String(message || "").trim();
+      if (!text) return;
+      const stack = $("toastStack");
+      if (!stack) return;
+      for (const old of [...stack.children]) {
+        if (old.dataset && old.dataset.msg === text) old.remove();
+      }
+      while (stack.children.length >= 3) stack.firstElementChild.remove();
+      const toast = document.createElement("div");
+      toast.className = `toast${isError ? " err" : ""}`;
+      toast.setAttribute("role", isError ? "alert" : "status");
+      toast.dataset.msg = text;
+      const body = document.createElement("div");
+      body.className = "toast-body";
+      const title = document.createElement("div");
+      title.className = "toast-title";
+      title.textContent = isError ? "操作未完成" : "提示";
+      const msg = document.createElement("div");
+      msg.className = "toast-msg";
+      msg.textContent = text;
+      body.append(title, msg);
+      const close = document.createElement("button");
+      close.type = "button";
+      close.className = "toast-close";
+      close.setAttribute("aria-label", "关闭提示");
+      close.textContent = "×";
+      let timer = null;
+      const dismiss = () => {
+        if (timer) clearTimeout(timer);
+        toast.remove();
+      };
+      close.onclick = dismiss;
+      toast.append(body, close);
+      stack.appendChild(toast);
+      timer = setTimeout(dismiss, isError ? 8000 : 3500);
+    }
 
     function setStatus(msg, err) {
+      if (err && msg) showToast(msg, true);
       const el = $("uploadStatus");
       el.textContent = msg || "";
       el.classList.toggle("err", !!err);
@@ -884,6 +1366,17 @@
       clear.hidden = !(hasFiles || hasText);
     }
 
+    const ipMeta = new Map();
+    const voiceLabels = {};
+
+    function syncIpDefaultVoiceLabel() {
+      const sel = $("voiceId");
+      if (!sel || !sel.options.length) return;
+      const ip = ipMeta.get($("ipId").value) || {};
+      const label = voiceLabels[ip.voice_id] || ip.voice_id || "女声晓晓";
+      sel.options[0].textContent = `跟随 IP 默认（${label}）`;
+    }
+
     function composePayload() {
       const voice = $("voiceId").value;
       return {
@@ -891,6 +1384,7 @@
         text: ($("composeText").value || "").trim(),
         voice_id: voice || null,
         reading_style: $("readingStyle").value || "gentle_girl",
+        ambient: ($("ambient") && $("ambient").value) || "rain",
         default_rights_kind: $("rightsKind").value,
         default_rights_source: $("rightsSource").value || "工厂页口述",
       };
@@ -909,21 +1403,38 @@
         const ips = await api("/api/ips");
         const ipSel = $("ipId");
         ipSel.replaceChildren();
-        (ips.ips || []).forEach((id) => ipSel.appendChild(new Option(id, id)));
+        const ipItems = ips.items && ips.items.length
+          ? ips.items
+          : (ips.ips || []).map((id) => ({ id, display_name: id, voice_id: "" }));
+        ipItems.forEach((item) => {
+          ipMeta.set(item.id, item);
+          const name = item.display_name && item.display_name !== item.id
+            ? `${item.display_name}（${item.id}）`
+            : item.id;
+          ipSel.appendChild(new Option(name, item.id));
+        });
+        Object.assign(voiceLabels, ips.voice_labels || {});
         if ([...ipSel.options].some((o) => o.value === "demo-reader")) {
           ipSel.value = "demo-reader";
         }
         await refreshBookOptions();
+        await refreshBooks({ quiet: true });
 
         const voiceSel = $("voiceId");
         voiceSel.replaceChildren();
-        voiceSel.replaceChildren();
-        voiceSel.appendChild(new Option("跟随 IP 默认（女声晓晓）", ""));
-        const voices = health.voices && health.voices.length
-          ? health.voices
-          : ["zh-CN-XiaoxiaoNeural"];
-        voices.forEach((v) => voiceSel.appendChild(new Option(v, v)));
-        // 默认空=IP；若用户曾选男声，页面刷新回到女声默认
+        const voiceDefault = new Option("跟随 IP 默认音色", "");
+        voiceSel.appendChild(voiceDefault);
+        const choices = health.voice_choices && health.voice_choices.length
+          ? health.voice_choices
+          : (health.voices && health.voices.length
+            ? health.voices.map((v) => ({ id: v, label: v }))
+            : [{ id: "zh-CN-XiaoxiaoNeural", label: "晓晓 · 温柔女声" }]);
+        choices.forEach((v) => {
+          voiceLabels[v.id] = v.label || v.id;
+          voiceSel.appendChild(new Option(v.label || v.id, v.id));
+        });
+        syncIpDefaultVoiceLabel();
+        // 默认空=跟随 IP；切换 IP 时更新默认项文字
         voiceSel.value = "";
 
         const styleSel = $("readingStyle");
@@ -932,13 +1443,24 @@
           ? health.reading_presets
           : [{ id: "gentle_girl", label: "甜柔女声" }];
         presets.forEach((p) => {
-          const label = (p.label || p.id || "").replace(/（.*?）/g, "").trim() || p.id;
-          styleSel.appendChild(new Option(label, p.id));
+          styleSel.appendChild(new Option(p.label || p.id, p.id));
         });
         if ([...styleSel.options].some((o) => o.value === "gentle_girl")) {
           styleSel.value = "gentle_girl";
         } else if ([...styleSel.options].some((o) => o.value === "warm_friend")) {
           styleSel.value = "warm_friend";
+        }
+
+        const ambSel = $("ambient");
+        if (ambSel && health.ambient_choices && health.ambient_choices.length) {
+          const currentAmbient = ambSel.value || "rain";
+          ambSel.replaceChildren();
+          health.ambient_choices.forEach((a) => {
+            ambSel.appendChild(new Option(a.label || a.id, a.id));
+          });
+          ambSel.value = [...ambSel.options].some((o) => o.value === currentAmbient)
+            ? currentAmbient
+            : (health.ambient_choices[0]?.id || "rain");
         }
       } catch (e) {
         setConn(String(e.message || e), true);
@@ -955,7 +1477,12 @@
 
     function ensurePoll() {
       if (pollTimer) return;
-      pollTimer = setInterval(() => refreshJobs({ quiet: true }), 2500);
+      let tick = 0;
+      pollTimer = setInterval(() => {
+        refreshJobs({ quiet: true });
+        tick += 1;
+        if (tick % 2 === 0) refreshBooks({ quiet: true });
+      }, 2500);
     }
 
     function renderJobs(jobs) {
@@ -1010,7 +1537,7 @@
         if (j.error) {
           const err = document.createElement("div");
           err.className = "job-err";
-          err.textContent = shortError(j.error);
+          err.textContent = (j.status === "queued" ? "上次失败：" : "") + shortError(j.error);
           card.appendChild(err);
         }
         const ops = document.createElement("div");
@@ -1130,7 +1657,9 @@
         books = [];
       }
       sel.replaceChildren(new Option("全部书籍 / 单篇", ""));
+      bookCovers = new Map();
       books.forEach((b) => {
+        bookCovers.set(b.book_id, !!b.has_cover);
         const counts = b.jobs || {};
         const done = (counts.succeeded || 0) + (counts.failed || 0) + (counts.running || 0) + (counts.queued || 0);
         const total = counts.total || b.chapter_count || 0;
@@ -1146,9 +1675,846 @@
       syncFilterUi();
     }
 
+    function bookPayload(force) {
+      const voice = $("voiceId").value;
+      return {
+        tts_provider: null,
+        voice_id: voice || null,
+        reading_style: $("readingStyle").value || null,
+        ambient: ($("ambient") && $("ambient").value) || "rain",
+        force: !!force,
+      };
+    }
+
+    function setBooksStatus(message, isError = false) {
+      if (isError && message) showToast(message, true);
+      const el = $("booksStatus");
+      if (!el) return;
+      el.textContent = message || "";
+      el.classList.toggle("err", !!isError);
+    }
+
+    async function refreshBooks(opts = {}) {
+      if (booksInFlight) return booksInFlight;
+      const ip = $("ipId").value;
+      booksInFlight = (async () => {
+        try {
+          const query = ip ? `?ip_id=${encodeURIComponent(ip)}` : "";
+          const data = await api("/api/books" + query);
+          const books = data.books || [];
+          latestBooks = books;
+          const filter = ($("bookStatusFilter") && $("bookStatusFilter").value) || "";
+          const fp = JSON.stringify([
+            filter,
+            books.map((b) => [b.ip_id, b.book_id, b.jobs, b.has_cover, b.cover_version, b.title]),
+          ]);
+          if (fp !== booksFingerprint) {
+            booksFingerprint = fp;
+            renderBooks(latestBooks);
+          }
+        } catch (e) {
+          if (!opts.quiet) setBooksStatus("加载书籍失败: " + String(e.message || e), true);
+        } finally {
+          booksInFlight = null;
+        }
+      })();
+      return booksInFlight;
+    }
+
+    function isBookCompleted(book) {
+      const jobs = book.jobs || {};
+      const total = Number(book.chapter_count || jobs.total || 0);
+      if (total <= 0) return false;
+      if (Number(jobs.succeeded || 0) < total) return false;
+      return !["queued", "running", "failed", "pending"].some((k) => Number(jobs[k] || 0) > 0);
+    }
+
+    function bookMatchesFilter(book, filter) {
+      if (!filter) return true;
+      if (filter === "completed") return isBookCompleted(book);
+      if (filter === "incomplete") return !isBookCompleted(book);
+      if (filter === "failed") return Number((book.jobs || {}).failed || 0) > 0;
+      return true;
+    }
+
+    function renderBooks(books) {
+      const box = $("booksBox");
+      const hint = $("booksHint");
+      if (!books.length) {
+        hint.textContent = "";
+        box.className = "empty";
+        box.textContent = "还没有书籍，上传整本 .epub / .txt / .md 后会自动保存到这里";
+        return;
+      }
+      const filter = ($("bookStatusFilter") && $("bookStatusFilter").value) || "";
+      const visible = books.filter((b) => bookMatchesFilter(b, filter));
+      if (!visible.length) {
+        const labels = { completed: "仅已完成", incomplete: "未完成", failed: "有失败" };
+        hint.textContent = `0/${books.length} 本`;
+        box.className = "empty";
+        box.textContent = `没有符合筛选条件的书籍（${labels[filter] || filter}）`;
+        return;
+      }
+      hint.textContent = `${visible.length}/${books.length} 本 · 可展开章节重新生成单章，或整书重新生成全部`;
+      const list = document.createElement("div");
+      list.className = "job-list";
+      visible.forEach((b) => {
+        const jobs = b.jobs || {};
+        const total = Number(b.chapter_count || jobs.total || 0);
+        const succeeded = Number(jobs.succeeded || 0);
+        const failed = Number(jobs.failed || 0);
+        const running = Number(jobs.running || 0);
+        const queued = Number(jobs.queued || 0);
+        const pending = Number(jobs.pending || Math.max(0, total - succeeded - failed - running - queued));
+        const title = b.title || b.source_filename || b.book_id;
+
+        const card = document.createElement("article");
+        card.className = "job";
+        const top = document.createElement("div");
+        top.className = "job-top";
+        const info = document.createElement("div");
+        const name = document.createElement("div");
+        name.className = "job-name";
+        name.textContent = title;
+        const meta = document.createElement("div");
+        meta.className = "job-meta";
+        const rights = (b.rights && b.rights.kind) || "";
+        meta.textContent = `${total} 章 · 已完成 ${succeeded}/${total}${rights ? ` · 权利 ${rights}` : ""}${b.created_at ? ` · 创建于 ${b.created_at.slice(0, 10)}` : ""}`;
+        if (b.source_filename) meta.title = `源文件：${b.source_filename}`;
+        info.append(name, meta);
+        const head = document.createElement("div");
+        head.className = "book-head";
+        if (b.has_cover && b.cover_url) {
+          const thumb = document.createElement("img");
+          thumb.className = "book-cover-thumb";
+          thumb.alt = `${title} 封面`;
+          thumb.loading = "lazy";
+          thumb.src = `${b.cover_url}${b.cover_version ? `?v=${encodeURIComponent(b.cover_version)}` : ""}`;
+          head.appendChild(thumb);
+        }
+        head.appendChild(info);
+        const pct = total ? Math.round((succeeded / total) * 100) : 0;
+        const badge = document.createElement("span");
+        badge.className = `badge ${failed ? "bad" : succeeded === total && total > 0 ? "ok" : running || queued ? "run" : ""}`;
+        badge.textContent = failed
+          ? `失败 ${failed}`
+          : succeeded === total && total > 0
+            ? "已完成"
+            : running || queued
+              ? "进行中"
+              : "待生成";
+        top.append(head, badge);
+        card.appendChild(top);
+
+        const progress = document.createElement("div");
+        progress.className = "book-progress";
+        const bar = document.createElement("span");
+        bar.style.width = `${pct}%`;
+        progress.appendChild(bar);
+        card.appendChild(progress);
+
+        if (failed || running || queued || pending) {
+          const stats = document.createElement("div");
+          stats.className = "book-stats";
+          const bits = [];
+          if (running) bits.push(["运行中", running, "run"]);
+          if (queued) bits.push(["排队", queued, "run"]);
+          if (pending) bits.push(["待生成", pending, ""]);
+          if (failed) bits.push(["失败", failed, "bad"]);
+          bits.forEach(([label, value, cls]) => {
+            const chip = document.createElement("span");
+            chip.className = `badge ${cls}`;
+            chip.textContent = `${label} ${value}`;
+            stats.appendChild(chip);
+          });
+          card.appendChild(stats);
+        }
+
+        const ops = document.createElement("div");
+        ops.className = "job-ops";
+        const ipEnc = encodeURIComponent(b.ip_id);
+        const bidEnc = encodeURIComponent(b.book_id);
+        const bookKey = `${b.ip_id}/${b.book_id}`;
+
+        const chaptersBox = document.createElement("div");
+        chaptersBox.className = "book-chapters";
+        chaptersBox.hidden = true;
+
+        const chaptersBtn = document.createElement("button");
+        chaptersBtn.type = "button";
+        chaptersBtn.className = "linkish";
+        const syncChaptersButton = () => {
+          const open = expandedBooks.has(bookKey);
+          chaptersBtn.textContent = open ? "收起章节" : "查看章节";
+          chaptersBox.hidden = !open;
+        };
+        chaptersBtn.onclick = async () => {
+          if (expandedBooks.has(bookKey)) {
+            expandedBooks.delete(bookKey);
+            chaptersBox.hidden = true;
+          } else {
+            expandedBooks.add(bookKey);
+            chaptersBox.hidden = false;
+            if (!chaptersBox.isConnected) card.appendChild(chaptersBox);
+          }
+          syncChaptersButton();
+          if (expandedBooks.has(bookKey)) await loadBookChapters(b, chaptersBox);
+        };
+        syncChaptersButton();
+        ops.appendChild(chaptersBtn);
+
+        if (pending + failed > 0) {
+          const fillBtn = document.createElement("button");
+          fillBtn.type = "button";
+          fillBtn.className = "linkish";
+          fillBtn.textContent = "生成缺失音频";
+          fillBtn.title = "只生成尚未产出或失败的章节，不覆盖已有音频";
+          fillBtn.onclick = () => runBookAction(b, "enqueue", false, fillBtn);
+          ops.appendChild(fillBtn);
+        }
+
+        const regenBtn = document.createElement("button");
+        regenBtn.type = "button";
+        regenBtn.className = "linkish";
+        regenBtn.textContent = "重新生成全部音频";
+        regenBtn.title = "按当前音色/朗读风格/白噪音重做整本书（覆盖已有音频）";
+        regenBtn.onclick = () => {
+          if (!window.confirm(`确定重新生成《${title}》全部 ${total} 章音频？已有音频会被覆盖。`)) return;
+          runBookAction(b, "enqueue", true, regenBtn);
+        };
+        ops.appendChild(regenBtn);
+
+        if (failed > 0) {
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "linkish";
+          retryBtn.textContent = "重试失败章节";
+          retryBtn.onclick = () => runBookAction(b, "retry-failed", false, retryBtn);
+          ops.appendChild(retryBtn);
+        }
+
+        if (succeeded > 0) {
+          const zip = document.createElement("a");
+          zip.href = `/api/books/${ipEnc}/${bidEnc}/export.zip`;
+          zip.textContent = "下载整书打包";
+          ops.appendChild(zip);
+        }
+        const coverInput = document.createElement("input");
+        coverInput.type = "file";
+        coverInput.accept = "image/png,image/jpeg,image/webp";
+        coverInput.hidden = true;
+        const coverUpBtn = document.createElement("button");
+        coverUpBtn.type = "button";
+        coverUpBtn.className = "linkish";
+        coverUpBtn.textContent = b.has_cover ? "更换封面" : "上传封面";
+        coverUpBtn.title = "上传 PNG / JPG / WebP 图片作为书籍封面（可替换）";
+        coverUpBtn.onclick = () => coverInput.click();
+        coverInput.onchange = () => {
+          const file = coverInput.files && coverInput.files[0];
+          coverInput.value = "";
+          if (file) uploadBookCover(b, file, coverUpBtn);
+        };
+        ops.appendChild(coverUpBtn);
+        ops.appendChild(coverInput);
+        if (b.has_cover) {
+          const cover = document.createElement("a");
+          cover.href = `/api/books/${ipEnc}/${bidEnc}/cover?download=1`;
+          cover.textContent = "下载封面";
+          ops.appendChild(cover);
+        }
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "linkish";
+        editBtn.textContent = "编辑信息";
+        editBtn.title = "修改书籍名称、章节名称或调整章节顺序";
+        editBtn.onclick = () => openBookEditor(b, editBtn);
+        ops.appendChild(editBtn);
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "linkish danger";
+        delBtn.textContent = "删除书籍";
+        delBtn.title = "删除该书文稿、任务记录及导出音频（不可恢复）";
+        delBtn.onclick = () => deleteBookAction(b, delBtn);
+        ops.appendChild(delBtn);
+        card.appendChild(ops);
+        if (expandedBooks.has(bookKey)) {
+          chaptersBox.hidden = false;
+          card.appendChild(chaptersBox);
+          loadBookChapters(b, chaptersBox);
+        }
+        list.appendChild(card);
+      });
+      box.className = "";
+      box.replaceChildren(list);
+    }
+
+    let bookEditState = null;
+
+    function setBookEditStatus(message, isError = false) {
+      const el = $("bookEditStatus");
+      if (!el) return;
+      el.textContent = message || "";
+      el.classList.toggle("err", !!isError);
+    }
+
+    function closeBookEditor() {
+      const dlg = $("bookEditDialog");
+      if (dlg && dlg.open) dlg.close();
+      bookEditState = null;
+      setBookEditStatus("");
+    }
+
+    function renderBookEditChapters() {
+      const box = $("bookEditChapters");
+      const hint = $("bookEditChapterHint");
+      if (!box || !bookEditState) return;
+      box.replaceChildren();
+      const chapters = bookEditState.chapters;
+      if (hint) hint.textContent = `共 ${chapters.length} 章 · 可用 ↑ ↓ 调整顺序`;
+      chapters.forEach((ch, idx) => {
+        const row = document.createElement("div");
+        row.className = "book-edit-row";
+        const num = document.createElement("span");
+        num.className = "book-edit-num";
+        num.textContent = String(idx + 1).padStart(3, "0");
+        const input = document.createElement("input");
+        input.type = "text";
+        input.maxLength = 200;
+        input.value = ch.title || "";
+        input.placeholder = "章节名称";
+        input.setAttribute("aria-label", `第 ${idx + 1} 章名称`);
+        input.oninput = () => {
+          if (bookEditState && bookEditState.chapters[idx]) {
+            bookEditState.chapters[idx].title = input.value;
+          }
+        };
+        const up = document.createElement("button");
+        up.type = "button";
+        up.className = "linkish";
+        up.textContent = "↑";
+        up.title = "上移";
+        up.disabled = idx === 0;
+        up.setAttribute("aria-label", `第 ${idx + 1} 章上移`);
+        up.onclick = () => {
+          if (!bookEditState || idx <= 0) return;
+          const arr = bookEditState.chapters;
+          [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+          renderBookEditChapters();
+        };
+        const down = document.createElement("button");
+        down.type = "button";
+        down.className = "linkish";
+        down.textContent = "↓";
+        down.title = "下移";
+        down.disabled = idx === chapters.length - 1;
+        down.setAttribute("aria-label", `第 ${idx + 1} 章下移`);
+        down.onclick = () => {
+          if (!bookEditState || idx >= bookEditState.chapters.length - 1) return;
+          const arr = bookEditState.chapters;
+          [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
+          renderBookEditChapters();
+        };
+        row.append(num, input, up, down);
+        box.appendChild(row);
+      });
+    }
+
+    async function openBookEditor(book, button) {
+      const key = `${book.ip_id}/${book.book_id}`;
+      const title = book.title || book.source_filename || book.book_id;
+      button.disabled = true;
+      setBooksStatus(`正在加载《${title}》章节信息…`);
+      try {
+        let detail = bookDetailsCache.get(key);
+        if (!detail) {
+          detail = await api(
+            `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}`
+          );
+          bookDetailsCache.set(key, detail);
+        }
+        const chapters = (detail.chapters || [])
+          .filter((ch) => ch.episode_id)
+          .map((ch) => ({
+            episode_id: ch.episode_id,
+            title: ch.title || ch.filename || ch.episode_id,
+          }));
+        bookEditState = { book, key, chapters };
+        $("bookEditTitle").value = detail.title || title;
+        setBookEditStatus("");
+        renderBookEditChapters();
+        const dlg = $("bookEditDialog");
+        if (typeof dlg.showModal === "function") {
+          if (!dlg.open) dlg.showModal();
+        } else {
+          dlg.setAttribute("open", "");
+        }
+        $("bookEditTitle").focus();
+        setBooksStatus("");
+      } catch (e) {
+        setBooksStatus("加载书籍信息失败: " + String(e.message || e), true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function saveBookEditor(ev) {
+      if (ev) ev.preventDefault();
+      if (!bookEditState) return;
+      const title = ($("bookEditTitle").value || "").trim();
+      if (!title) {
+        setBookEditStatus("书籍名称不能为空", true);
+        $("bookEditTitle").focus();
+        return;
+      }
+      const chapters = bookEditState.chapters.map((ch, idx) => ({
+        episode_id: ch.episode_id,
+        title: String(ch.title || "").trim(),
+      }));
+      const emptyIdx = chapters.findIndex((ch) => !ch.title);
+      if (emptyIdx >= 0) {
+        setBookEditStatus(`第 ${emptyIdx + 1} 章名称不能为空`, true);
+        return;
+      }
+      const { book, key } = bookEditState;
+      const saveBtn = $("bookEditSave");
+      saveBtn.disabled = true;
+      setBookEditStatus("正在保存…");
+      try {
+        const data = await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ title, chapters }),
+          }
+        );
+        if (data && data.book) bookDetailsCache.set(key, data.book);
+        else bookDetailsCache.delete(key);
+        booksFingerprint = "";
+        closeBookEditor();
+        setBooksStatus(`《${(data && data.book && data.book.title) || title}》书籍信息已保存`);
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions()]);
+      } catch (e) {
+        setBookEditStatus(String(e.message || e), true);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    }
+
+    let chapterEditState = null;
+    let chapterEditSaving = false;
+
+    function setChapterEditStatus(message, isError = false) {
+      const el = $("chapterEditStatus");
+      if (!el) return;
+      el.textContent = message || "";
+      el.classList.toggle("err", !!isError);
+    }
+
+    function updateChapterEditCount() {
+      const el = $("chapterEditCount");
+      const area = $("chapterEditContent");
+      if (!el || !area) return;
+      el.textContent = `${area.value.length} 字`;
+    }
+
+    function closeChapterEditor() {
+      const dlg = $("chapterEditDialog");
+      if (dlg && dlg.open) dlg.close();
+      chapterEditState = null;
+      chapterEditSaving = false;
+      setChapterEditStatus("");
+    }
+
+    async function openChapterEditor(book, ch, button) {
+      const episodeId = ch.episode_id;
+      if (!episodeId) return;
+      const title = ch.title || ch.filename || `第 ${ch.index} 章`;
+      if (button) button.disabled = true;
+      setBooksStatus(`正在加载《${book.title || book.book_id}》${title} 正文…`);
+      try {
+        const data = await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/chapters/${encodeURIComponent(episodeId)}`
+        );
+        chapterEditState = {
+          book,
+          key: `${book.ip_id}/${book.book_id}`,
+          chapter: { ...ch, ...data },
+        };
+        chapterEditSaving = false;
+        $("chapterEditHeading").textContent = "编辑章节内容";
+        $("chapterEditHint").textContent = `《${book.title || book.source_filename || book.book_id}》 · ${String(ch.index || "").padStart(3, "0")} · ${data.title || title}`;
+        $("chapterEditContent").value = data.content || "";
+        updateChapterEditCount();
+        setChapterEditStatus("");
+        const dlg = $("chapterEditDialog");
+        if (typeof dlg.showModal === "function") {
+          if (!dlg.open) dlg.showModal();
+        } else {
+          dlg.setAttribute("open", "");
+        }
+        $("chapterEditContent").focus();
+        setBooksStatus("");
+      } catch (e) {
+        setBooksStatus("加载章节内容失败: " + String(e.message || e), true);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    async function saveChapterEditor(regenerate, ev) {
+      if (ev) ev.preventDefault();
+      if (!chapterEditState || chapterEditSaving) return;
+      const content = $("chapterEditContent").value;
+      if (!content.trim()) {
+        setChapterEditStatus("章节内容不能为空", true);
+        $("chapterEditContent").focus();
+        return;
+      }
+      chapterEditSaving = true;
+      const saveBtn = $("chapterEditSave");
+      const runBtn = $("chapterEditSaveRun");
+      saveBtn.disabled = true;
+      runBtn.disabled = true;
+      setChapterEditStatus(regenerate ? "正在保存并提交生成…" : "正在保存…");
+      const state = chapterEditState;
+      try {
+        const data = await api(
+          `/api/books/${encodeURIComponent(state.book.ip_id)}/${encodeURIComponent(state.book.book_id)}/chapters/${encodeURIComponent(state.chapter.episode_id)}`,
+          {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content }),
+          }
+        );
+        const updatedBook = data.book || null;
+        if (updatedBook) bookDetailsCache.set(state.key, updatedBook);
+        else bookDetailsCache.delete(state.key);
+        const updatedCh =
+          data.chapter ||
+          ((updatedBook && updatedBook.chapters) || []).find(
+            (item) => item.episode_id === state.chapter.episode_id
+          ) ||
+          state.chapter;
+        const bookForEnqueue = updatedBook
+          ? {
+              ...updatedBook,
+              ip_id: updatedBook.ip_id || state.book.ip_id,
+              book_id: updatedBook.book_id || state.book.book_id,
+            }
+          : state.book;
+        booksFingerprint = "";
+        jobsFingerprint = "";
+        closeChapterEditor();
+        const label = updatedCh.title || updatedCh.filename || `第 ${updatedCh.index || ""} 章`;
+        setBooksStatus(
+          `《${bookForEnqueue.title || bookForEnqueue.book_id}》${label} 内容已保存` +
+            (regenerate ? "，正在重新入队…" : "")
+        );
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions()]);
+        if (regenerate) {
+          await enqueueChapter(bookForEnqueue, updatedCh, null);
+        }
+      } catch (e) {
+        chapterEditSaving = false;
+        setChapterEditStatus(String(e.message || e), true);
+      } finally {
+        saveBtn.disabled = false;
+        runBtn.disabled = false;
+      }
+    }
+
+    async function loadBookChapters(book, container) {
+      const key = `${book.ip_id}/${book.book_id}`;
+      if (bookDetailsCache.has(key)) {
+        renderBookChapters(book, container, bookDetailsCache.get(key));
+        return;
+      }
+      container.replaceChildren();
+      const loading = document.createElement("div");
+      loading.textContent = "加载章节列表…";
+      container.appendChild(loading);
+      try {
+        let pending = bookDetailLoading.get(key);
+        if (!pending) {
+          pending = api(
+            `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}`
+          );
+          bookDetailLoading.set(key, pending);
+        }
+        const detail = await pending;
+        bookDetailsCache.set(key, detail);
+        if (expandedBooks.has(key)) renderBookChapters(book, container, detail);
+      } catch (e) {
+        if (expandedBooks.has(key)) {
+          container.replaceChildren();
+          const err = document.createElement("div");
+          err.textContent = "加载章节失败: " + String(e.message || e);
+          container.appendChild(err);
+        }
+      } finally {
+        bookDetailLoading.delete(key);
+      }
+    }
+
+    function renderBookChapters(book, container, detail) {
+      const chapters = detail.chapters || [];
+      container.replaceChildren();
+      if (!chapters.length) {
+        container.textContent = "这本书没有章节";
+        return;
+      }
+      const summary = document.createElement("div");
+      summary.className = "job-meta";
+      const jobs = detail.jobs || {};
+      summary.textContent = `共 ${chapters.length} 章 · 已完成 ${jobs.succeeded || 0} · 失败 ${jobs.failed || 0} · 进行中 ${(jobs.running || 0) + (jobs.queued || 0)} · 待生成 ${jobs.pending || 0}`;
+      container.appendChild(summary);
+      const list = document.createElement("div");
+      list.className = "chapter-list";
+      chapters.forEach((ch) => {
+        const row = document.createElement("div");
+        row.className = "chapter-row";
+        const main = document.createElement("div");
+        main.className = "chapter-main";
+        const name = document.createElement("div");
+        name.className = "chapter-name";
+        const title = ch.title || ch.filename || `第 ${ch.index} 章`;
+        name.textContent = `${String(ch.index || "").padStart(3, "0")} · ${title}`;
+        const meta = document.createElement("div");
+        meta.className = "chapter-meta";
+        meta.textContent = `${ch.filename || ""}${ch.chars ? ` · ${ch.chars} 字` : ""}`;
+        main.append(name, meta);
+        row.appendChild(main);
+
+        const st = ch.status || "pending";
+        const badge = document.createElement("span");
+        badge.className = `badge ${st === "succeeded" ? "ok" : st === "failed" ? "bad" : st === "running" || st === "queued" ? "run" : ""}`;
+        badge.textContent = { succeeded: "已完成", failed: "失败", running: "合成中", queued: "排队中", pending: "待生成" }[st] || st;
+        const ops = document.createElement("div");
+        ops.className = "chapter-ops";
+        ops.appendChild(badge);
+        if (ch.episode_id) {
+          const editContentBtn = document.createElement("button");
+          editContentBtn.type = "button";
+          editContentBtn.className = "linkish";
+          editContentBtn.textContent = "编辑内容";
+          const locked = st === "running" || st === "queued";
+          editContentBtn.disabled = locked;
+          editContentBtn.title = locked
+            ? "该章节正在排队或合成，请等待完成后再编辑内容"
+            : "微调章节正文，保存后可直接重新生成本章";
+          editContentBtn.onclick = () => openChapterEditor(book, ch, editContentBtn);
+          ops.appendChild(editContentBtn);
+        }
+
+        if (st === "succeeded" && ch.episode_id) {
+          const listen = document.createElement("button");
+          listen.type = "button";
+          listen.className = "linkish";
+          listen.textContent = "试听";
+          listen.onclick = () => playEpisode(book.ip_id, ch.episode_id, title);
+          const dl = document.createElement("a");
+          dl.href = `/api/episodes/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(ch.episode_id)}/audio?download=1`;
+          dl.textContent = "下载";
+          ops.append(listen, dl);
+        }
+        if (st !== "running" && st !== "queued") {
+          const one = document.createElement("button");
+          one.type = "button";
+          one.className = "linkish";
+          one.textContent = st === "succeeded" ? "重新生成" : "生成/重试";
+          one.title = st === "succeeded" ? "按当前选项重新生成这一章并覆盖音频" : "按当前选项生成或重试这一章";
+          one.onclick = () => enqueueChapter(book, ch, one);
+          ops.appendChild(one);
+        }
+        row.appendChild(ops);
+        if (ch.error) {
+          const err = document.createElement("div");
+          err.className = "chapter-err";
+          err.textContent = (st === "queued" ? "上次失败：" : "") + shortError(ch.error);
+          row.appendChild(err);
+        }
+        list.appendChild(row);
+      });
+      container.appendChild(list);
+    }
+
+    async function enqueueChapter(book, ch, button) {
+      const title = ch.title || ch.filename || `第 ${ch.index} 章`;
+      if (button) button.disabled = true;
+      setBooksStatus(`正在提交《${book.title || book.book_id}》${title}…`);
+      try {
+        const voice = $("voiceId").value;
+        const rights = book.rights || {};
+        await api("/api/jobs/produce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ip_id: book.ip_id,
+            manuscript_path: ch.manuscript_path,
+            book_id: book.book_id,
+            voice_id: voice || null,
+            reading_style: $("readingStyle").value || null,
+            ambient: ($("ambient") && $("ambient").value) || "rain",
+            tts_provider: null,
+            default_rights_kind: rights.kind || null,
+            default_rights_source: rights.source || null,
+          }),
+        });
+        setBooksStatus(`《${book.title || book.book_id}》${title} 已重新入队`);
+        bookDetailsCache.delete(`${book.ip_id}/${book.book_id}`);
+        booksFingerprint = "";
+        jobsFingerprint = "";
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
+        ensurePoll();
+      } catch (e) {
+        setBooksStatus(String(e.message || e), true);
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    async function downloadCompletedBooks(button) {
+      const ip = $("ipId").value;
+      button.disabled = true;
+      setBooksStatus("正在打包已完成书籍…");
+      try {
+        const query = ip ? `?ip_id=${encodeURIComponent(ip)}` : "";
+        const res = await fetch(`/api/books/export.zip${query}`);
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const detail = data && data.detail != null ? data.detail : res.statusText;
+          const traceId = (data && data.trace_id) || res.headers.get("X-Trace-Id") || "";
+          const msg = typeof detail === "string" ? detail : JSON.stringify(detail);
+          throw new Error(traceId ? `${msg} [traceId: ${traceId}]` : msg);
+        }
+        const blob = await res.blob();
+        const fallback = ip ? `${ip}-已完成书籍.zip` : "已完成书籍.zip";
+        const name = filenameFromDisposition(res.headers.get("content-disposition") || "", fallback);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setBooksStatus("已完成书籍压缩包已开始下载");
+      } catch (e) {
+        setBooksStatus(String(e.message || e), true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function uploadBookCover(book, file, button) {
+      const title = book.title || book.source_filename || book.book_id;
+      button.disabled = true;
+      setBooksStatus(`正在上传《${title}》封面…`);
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/cover`,
+          { method: "POST", body: fd }
+        );
+        booksFingerprint = "";
+        jobsFingerprint = "";
+        setBooksStatus(`《${title}》封面已更新`);
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
+      } catch (e) {
+        setBooksStatus(String(e.message || e), true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function deleteBookAction(book, button) {
+      const title = book.title || book.source_filename || book.book_id;
+      const jobs = book.jobs || {};
+      if (Number(jobs.running || 0) + Number(jobs.queued || 0) > 0) {
+        setBooksStatus(`《${title}》还有排队或合成中的任务，请等待完成后再删除`, true);
+        return;
+      }
+      const total = Number(book.chapter_count || jobs.total || 0);
+      if (!window.confirm(`确定删除《${title}》？\n将删除 ${total} 章文稿、关联任务记录和已导出音频，且不可恢复。`)) return;
+      const key = `${book.ip_id}/${book.book_id}`;
+      button.disabled = true;
+      setBooksStatus(`正在删除《${title}》…`);
+      try {
+        const data = await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}`,
+          { method: "DELETE" }
+        );
+        expandedBooks.delete(key);
+        bookDetailsCache.delete(key);
+        bookDetailLoading.delete(key);
+        booksFingerprint = "";
+        jobsFingerprint = "";
+        knownJobIds = new Set();
+        setBooksStatus(
+          `已删除《${data.title || title}》：移除 ${data.removed_jobs ?? 0} 条任务记录、${data.removed_export_dirs ?? 0} 个章节导出目录`
+        );
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
+        ensurePoll();
+      } catch (e) {
+        setBooksStatus(String(e.message || e), true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function runBookAction(book, action, force, button) {
+      const title = book.title || book.source_filename || book.book_id;
+      button.disabled = true;
+      setBooksStatus(action === "retry-failed" ? `正在重试《${title}》失败章节…` : `正在提交《${title}》…`);
+      try {
+        const endpoint = action === "retry-failed"
+          ? `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/retry-failed`
+          : `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/enqueue`;
+        const data = await api(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(bookPayload(force)),
+        });
+        const queued = data.queued_count ?? (data.queued || []).length;
+        const skipped = data.skipped_count ?? (data.skipped || []).length;
+        let msg = action === "retry-failed"
+          ? `《${title}》失败章节已复查：重新入队 ${queued} 章`
+          : `《${title}》已提交 ${queued} 章`;
+        if (skipped) {
+          const reasons = {};
+          (data.skipped || []).forEach((x) => {
+            const r = x.reason || "skipped";
+            reasons[r] = (reasons[r] || 0) + 1;
+          });
+          const detail = Object.entries(reasons).map(([k, v]) => {
+            const label = { audio_exists: "已有音频", job_pending: "进行中", queue_full: "队列已满", file_missing: "文稿缺失" }[k] || k;
+            return `${label} ${v}`;
+          }).join("、");
+          msg += skipped ? `，跳过 ${skipped} 章${detail ? `（${detail}）` : ""}` : "";
+        }
+        setBooksStatus(msg);
+        bookDetailsCache.delete(`${book.ip_id}/${book.book_id}`);
+        booksFingerprint = "";
+        jobsFingerprint = "";
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
+        ensurePoll();
+      } catch (e) {
+        setBooksStatus(String(e.message || e), true);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     function syncFilterUi() {
       const active = !!($("jobStatusFilter").value || $("bookFilter").value);
       $("btnResetFilters").hidden = !active;
+      const coverBtn = $("btnDownloadCover");
+      if (coverBtn) {
+        const bid = $("bookFilter").value;
+        coverBtn.hidden = !(bid && bookCovers.get(bid));
+      }
       const scope = filterScopeLabel();
       $("btnZipAll").title = `打包下载当前筛选范围（${scope}）已产出的全部音频，默认以书籍或文稿名称命名`;
       $("btnMergeAll").title = `把当前筛选范围（${scope}）已产出的音频按顺序合并为单个 MP3`;
@@ -1204,6 +2570,7 @@
             book_id: j.book_id || null,
             voice_id: voice || null,
             reading_style: $("readingStyle").value || null,
+            ambient: ($("ambient") && $("ambient").value) || "rain",
             tts_provider: null,
             default_rights_kind: $("rightsKind").value,
             default_rights_source: $("rightsSource").value || null,
@@ -1211,7 +2578,9 @@
         });
         setStatus("已重新入队");
         jobsFingerprint = "";
+        booksFingerprint = "";
         await refreshJobs();
+        await refreshBooks({ quiet: true });
         ensurePoll();
       } catch (e) {
         setStatus(String(e.message || e), true);
@@ -1286,6 +2655,7 @@
             text: payload.text,
             voice_id: payload.voice_id,
             reading_style: payload.reading_style,
+            ambient: payload.ambient,
           }),
         });
         if (!res.ok) {
@@ -1335,6 +2705,7 @@
           const voice = $("voiceId").value;
           if (voice) fd.append("voice_id", voice);
           fd.append("reading_style", $("readingStyle").value || "gentle_girl");
+          fd.append("ambient", ($("ambient") && $("ambient").value) || "rain");
           fd.append("default_rights_kind", $("rightsKind").value);
           fd.append("default_rights_source", $("rightsSource").value || "工厂页上传默认");
           fd.append("enqueue", "true");
@@ -1352,6 +2723,7 @@
           setStatus(data.message || "已入队");
           $("files").value = "";
           await refreshBookOptions();
+          await refreshBooks({ quiet: true });
         }
         syncFileChip();
         jobsFingerprint = "";
@@ -1421,11 +2793,57 @@
       }
     }
 
+    $("btnRefreshBooks").onclick = async () => {
+      bookDetailsCache.clear();
+      booksFingerprint = "";
+      await refreshBooks();
+      await refreshBookOptions();
+    };
+    $("bookStatusFilter").onchange = () => {
+      booksFingerprint = "";
+      renderBooks(latestBooks);
+    };
+    $("btnExportCompletedBooks").onclick = () => downloadCompletedBooks($("btnExportCompletedBooks"));
+    $("bookEditForm").addEventListener("submit", saveBookEditor);
+    $("bookEditCancel").addEventListener("click", closeBookEditor);
+    $("bookEditClose").addEventListener("click", closeBookEditor);
+    $("bookEditDialog").addEventListener("cancel", () => {
+      bookEditState = null;
+      setBookEditStatus("");
+    });
+    $("bookEditDialog").addEventListener("click", (ev) => {
+      if (ev.target === $("bookEditDialog")) closeBookEditor();
+    });
+    $("chapterEditForm").addEventListener("submit", (ev) => saveChapterEditor(false, ev));
+    $("chapterEditSaveRun").addEventListener("click", () => saveChapterEditor(true));
+    $("chapterEditCancel").addEventListener("click", closeChapterEditor);
+    $("chapterEditClose").addEventListener("click", closeChapterEditor);
+    $("chapterEditContent").addEventListener("input", updateChapterEditCount);
+    $("chapterEditDialog").addEventListener("cancel", () => {
+      chapterEditState = null;
+      chapterEditSaving = false;
+      setChapterEditStatus("");
+    });
+    $("chapterEditDialog").addEventListener("click", (ev) => {
+      if (ev.target === $("chapterEditDialog")) closeChapterEditor();
+    });
+
     $("btnZipAll").onclick = () => downloadAllAudio("zip");
     $("btnMergeAll").onclick = () => downloadAllAudio("merge");
 
     $("jobStatusFilter").addEventListener("change", onJobFilterChange);
     $("bookFilter").addEventListener("change", onJobFilterChange);
+    $("btnDownloadCover").addEventListener("click", () => {
+      const ip = $("ipId").value;
+      const bid = $("bookFilter").value;
+      if (!ip || !bid || !bookCovers.get(bid)) return;
+      const a = document.createElement("a");
+      a.href = `/api/books/${encodeURIComponent(ip)}/${encodeURIComponent(bid)}/cover?download=1`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
     $("btnResetFilters").onclick = () => {
       $("jobStatusFilter").value = "";
       $("bookFilter").value = "";
@@ -1433,10 +2851,15 @@
     };
 
     $("ipId").addEventListener("change", async () => {
+      syncIpDefaultVoiceLabel();
       jobsFingerprint = "";
+      booksFingerprint = "";
+      bookDetailsCache.clear();
+      expandedBooks.clear();
       knownJobIds = new Set();
       stopPoll();
       await refreshBookOptions();
+      await refreshBooks({ quiet: true });
       refreshJobs();
     });
     boot();

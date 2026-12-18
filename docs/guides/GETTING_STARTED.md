@@ -23,7 +23,9 @@
 
 | 入口 | 你怎么用 | 适合谁 |
 |------|----------|--------|
-| **网页引导台** | `make dev` → 浏览器打开 http://127.0.0.1:8091/ | 想点按钮出样例、当场试听 |
+| **双击一键启动** | Mac `一键启动.command` / Win `start.bat` | 不会 Docker；详见 [SIMPLE_START.md](SIMPLE_START.md) |
+| **Docker 一键跑** | `make docker-up` → http://127.0.0.1:8091/ | 有 Docker 时更干净；详见 [DOCKER.md](DOCKER.md) |
+| **网页引导台** | `./start.sh` 或 `make dev` → http://127.0.0.1:8091/ | 想点按钮出样例、当场试听 |
 | **命令行** | `make first` / `make guide` | 最快；脚本化 |
 | **接口文档** | http://127.0.0.1:8091/docs | 对接系统 / 调试 API |
 | **KB 试听台** | enterprise-kb `make dev` → `/vip-studio.html`（需 `VIP_ENABLED`） | 选集试听、勾清单、受控产出 |

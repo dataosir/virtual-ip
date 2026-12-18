@@ -21,6 +21,8 @@
 | 能力 | 做法 | 开关 / 配置 |
 |------|------|-------------|
 | 自动句末停顿 | `。！？` 后插入 `[pause:N]` | `TTS_PAUSE_SENTENCE_MS`（默认 380） |
+| 短句合并 | edge/qwen 按 `TTS_SEGMENT_CHUNK_CHARS`（560）合并短句，句内标点由引擎自然停顿；`>= TTS_SEGMENT_PAUSE_SPLIT_MS`（550）的停顿仍切段插静音 | |
+| 段并发 | 单章内最多同时合成 `TTS_SEGMENT_CONCURRENCY`（3）段，网络失败多时调小 | |
 | 段间停顿 | 空行分段后插入停顿 | `TTS_PAUSE_PARAGRAPH_MS`（默认 700） |
 | 披露后停顿 | `。 …… 正文` → 披露 pause | `TTS_PAUSE_DISCLOSURE_MS`（默认 550） |
 | 作者手写停顿 | 文稿 `{{pause:800}}` | 任意毫秒 |
@@ -60,9 +62,9 @@
 
 ### T1 · 气口 / 喘气采样混音（高优先级体验）✅
 
-- [x] 自有合成轻气口 WAV（`assets/breath-soft.wav`，程序生成，非真人采样）  
-- [x] 长停顿（≥ `TTS_BREATH_MIN_PAUSE_MS`）静音底 + 低音量 `amix`  
-- [x] 配置：`TTS_BREATH_ENABLED`、`TTS_BREATH_ASSET`、`TTS_BREATH_EVERY_N`、`TTS_BREATH_VOLUME`  
+- [x] 自有合成轻气口 WAV（`assets/breath-natural.wav`，程序生成吸气感包络，非真人采样）  
+- [x] 句间/段间停顿（默认 ≥300ms）静音底 + 轻气口 `amix`，默认每 2 个长停顿落一次  
+- [x] 配置：`TTS_BREATH_ENABLED`、`TTS_BREATH_ASSET`、`TTS_BREATH_MIN_PAUSE_MS`、`TTS_BREATH_EVERY_N`、`TTS_BREATH_VOLUME`  
 - [x] 无 ffmpeg / 混音失败时退回纯静音  
 
 ### T2 · 情感引擎（旁路 edge）
@@ -77,7 +79,7 @@
 ### T3 · 韵律策略按 IP 配置 ✅
 
 - [x] `ips/<id>.yaml` 增加 `prosody:`（预设 + 可单项覆盖 rate/pitch/停顿）  
-- [x] 预设：`gentle_girl`（甜柔女声）、`warm_friend`（老朋友偏慢柔）、`literary`（美文从容）、`neutral`  
+- [x] 预设：`gentle_girl`（甜柔女声）、`warm_friend`（温柔陪伴）、`literary`（美文朗读）、`neutral`（自然平稳）、`bright_girl`（清亮少女）、`gentle_sister`（知性姐姐）、`night_radio`（深夜电台）、`storytelling`（故事讲述）、`suspense`（悬疑推理）、`kid_story`（儿童故事）、`news`（新闻播报）、`energetic`（活力解说）、`calm_narrator`（沉稳叙述）  
 - [x] 工厂页 / API / CLI `--style` 可覆盖；`GET /api/health` → `reading_presets`  
 - [x] 代码：`app/services/expressiveness.py`；demo-reader 默认 `gentle_girl` + 晓晓女声  
 

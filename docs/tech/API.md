@@ -12,8 +12,8 @@
 | `GET` | `/api/auth/status` | 鉴权状态（是否启用 / 当前是否已登录） |
 | `POST` | `/api/auth/login` | 令牌换取 `HttpOnly` 会话 Cookie（`{token}`） |
 | `POST` | `/api/auth/logout` | 清除会话 Cookie |
-| `GET` | `/api/health` | 公开仅返回 `status/version`；已登录/未启用鉴权时返回 `jobs` · `voices` · `reading_presets` · `tts_providers` · `tts`（安全配置态，无内部地址/路径、不探活） |
-| `GET` | `/api/ips` | IP id 列表 |
+| `GET` | `/api/health` | 公开仅返回 `status/version`；已登录/未启用鉴权时返回 `jobs` · `voices` · `voice_choices` · `reading_presets` · `tts_providers` · `tts`（安全配置态，无内部地址/路径、不探活） |
+| `GET` | `/api/ips` | IP 列表：`ips`（id 数组）+ `items`（含 `display_name` / `voice_id`）+ `voice_labels`（edge 音色中文名） |
 | `GET` | `/api/statuses` | 状态枚举 + 合法迁移表 |
 | `GET` | `/api/episodes?ip_id=&status=` | 列表 |
 | `GET` | `/api/episodes/{ip_id}/{episode_id}` | 详情 |
@@ -25,10 +25,17 @@
 | `POST` | `/api/books/split-preview` | 上传整本（TXT/MD/EPUB/DOCX）预览自动拆章结果，不落盘 |
 | `POST` | `/api/books/import` | 整本导入：自动拆章落盘 + 可选批量入队 |
 | `GET` | `/api/books?ip_id=` | 已导入书籍列表（含任务进度汇总） |
+| `GET` | `/api/books/export.zip?ip_id=` | 把当前 IP 下所有已完成书籍按书名分目录打包为一个 zip（含章节音频、封面与 `book.json`） |
 | `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径（自动校对磁盘音频与任务状态） |
 | `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
 | `POST` | `/api/books/{ip_id}/{book_id}/retry-failed` | 复查并仅重试确实无音频的失败章节，自动保留 `book_id`/`trace_id` 关联 |
-| `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json` |
+| `GET` | `/api/books/{ip_id}/{book_id}/chapters/{episode_id}` | 读取单章正文（不含 frontmatter），用于书籍管理页微调内容 |
+| `PUT` | `/api/books/{ip_id}/{book_id}/chapters/{episode_id}` | 替换单章正文并保留 frontmatter/权利信息（JSON：`content`）；该章有排队/运行中任务时返回 `409` |
+| `PATCH` | `/api/books/{ip_id}/{book_id}` | 修改书籍名称、章节名称与章节顺序（JSON：`title` 可选，`chapters[].episode_id` 与 `chapters[].title` 按新顺序传全量；不改变章节 ID/音频关联） |
+| `DELETE` | `/api/books/{ip_id}/{book_id}` | 删除整本书：书目录、关联任务记录与仅属于该书的章节导出目录；仍有排队/运行中任务时返回 `409` |
+| `POST` | `/api/books/{ip_id}/{book_id}/cover` | 为已导入书籍上传/更换封面（multipart 字段 `file`，PNG/JPG/WebP，默认上限 8MB，`MAX_BOOK_COVER_MB` 可调） |
+| `GET` | `/api/books/{ip_id}/{book_id}/cover` | 书籍封面图片（`?download=1` 以 `<书名>-cover.<ext>` 下载，可直接作博客封面） |
+| `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json`（有封面时附带 `cover.*`） |
 | `GET` | `/api/audio/export.zip?ip_id=&book_id=&status=` | 批量打包当前筛选范围（IP/书籍/任务状态）已产出的全部音频 zip（含 `manifest.json`）；`ip_id` 可省略表示全部 IP；文件名默认取书籍/文稿标题 |
 | `GET` | `/api/audio/merged.mp3?ip_id=&book_id=&status=` | 用 ffmpeg 按顺序把当前筛选范围已产出音频合并成单个 MP3；文件名默认取书籍/文稿标题 |
 | `POST` | `/api/uploads` | multipart 上传文稿（.md/.txt 直入；.epub 自动拆章走整本流程），可选入队 |
@@ -39,14 +46,19 @@
 | `POST` | `/api/jobs/produce-batch` | 目录/路径列表批量入队（已有音频默认跳过） |
 | `GET` | `/api/jobs?status=&ip_id=&book_id=&limit=&offset=` | 任务列表（状态 / IP / 书籍筛选 + 分页 + 状态摘要） |
 | `GET` | `/api/jobs/{job_id}` | 查询任务状态 |
+| `POST` | `/api/jobs/cleanup` | 清理历史任务记录（`mode`: `finished`/`failed`/`succeeded`）或取消排队任务（`cancel_queued`，不中断合成中任务），可带 `ip_id`/`book_id` 限定范围 |
 
 音频命名：与源文稿 **stem** 相同（如 `ch03-夜雨.mp3`），不再固定 `episode.mp3`。  
 打包/合并下载文件名：优先取 `book_id` 对应书名，其次单篇文稿标题（同书多章自动归一到书名），最后回退为 IP id；工厂页会按当前书籍筛选传入 `book_id`。
 
 ### 安全与访问控制（P0）
 
-- **鉴权开关**：`API_AUTH_TOKEN` 非空自动开启；`API_AUTH_REQUIRED=1` 且未配令牌时受保护接口返回 503（失败关闭）。`ENABLE_DOCS=0` 关闭 `/docs`、`/redoc`、`/openapi.json`。规划见 `LOGIN_CENTER_PLAN.md`。
-- **凭证**：脚本用 `X-API-Key` 或 `Authorization: Bearer <token>`；浏览器 `POST /api/auth/login` 后下发 `HttpOnly; SameSite=Lax` 的 HMAC 会话 Cookie（写请求校验 `Origin/Referer` 与 `Host` 一致，登录失败按 IP 限速 10 次/5 分钟）。
+- **鉴权开关**：`API_AUTH_TOKEN` / `API_ADMIN_TOKEN` 任一非空自动开启；`API_AUTH_REQUIRED=1` 且未配令牌时受保护接口返回 503（失败关闭）。`APP_ENV=production` 启动时强制校验：操作令牌 >=16 位且非占位值、`API_AUTH_REQUIRED=1`、`API_AUTH_COOKIE_SECURE=1`、`ENABLE_DOCS=0`，否则进程拒绝启动。`ENABLE_DOCS=0` 关闭 `/docs`、`/redoc`、`/openapi.json`。
+- **角色拆分**：配置独立 `API_ADMIN_TOKEN` 后，音色设计/复刻与删除（`DELETE /api/qwen/voices/{id}`）仅管理员可用；普通 `API_AUTH_TOKEN` 为 operator。会话 Cookie 签名含角色，不能提权。
+- **限流与预算**：按客户端 + 凭证指纹做进程内 60s 滑窗（默认普通 600/min、昂贵接口 120/min；超限返回 429 + `Retry-After` + `X-RateLimit-*`）。每日 TTS 字符预算持久化在 SQLite（edge 200 万 / qwen/cosyvoice 20 万，0=不限），超预算直接拒绝且任务不重试。
+- **请求体与外部响应硬上限**：通用 JSON 2MB、上传总量 +8MB、整本 +2MB；厂商返回音频 / 音色试听文件均有字节上限；Qwen 外部下载仅允许 https 且拒绝内网/环回/保留地址。
+- **Worker 可靠性**：默认 `JOB_WORKER_COUNT=4` 并行领取任务（`BEGIN IMMEDIATE` 防双领）；心跳刷新 `updated_at`；超过 `JOB_STALE_RUNNING_SECONDS` 的残留 running **自动重新排队**（不计入 retry）；巡检线程每 `JOB_SWEEP_INTERVAL_SECONDS` 重开瞬时失败、补 pending 章；队列活跃任务超上限返回 429（批量入队跳过 `queue_full`，随后由巡检补队）；优雅停机等待上限 `WORKER_SHUTDOWN_TIMEOUT_SECONDS`；ffmpeg 子进程均有超时；TTS 失败退回当日字符预算。
+- **凭证**：脚本用 `X-API-Key` 或 `Authorization: Bearer <token>`；浏览器 `POST /api/auth/login` 后下发 `HttpOnly; SameSite=Lax` 的 HMAC 会话 Cookie（写请求必须带同源 `Origin/Referer`，缺失或跨站返回 403；登录失败按 IP 限速 10 次/5 分钟）。
 - **公开接口**：`/api/health`（未登录仅 `status/version`）、`/api/auth/status|login|logout`。
 - **路径边界**：`manuscript_path` / `manuscript_dir` 必须落在 `sample-content/`、`UPLOAD_DIR`（或 `MANUSCRIPT_EXTRA_ROOTS`）解析后的真实路径内，拒绝 `..`、绝对路径越界与符号链接逃逸；`ip_id`、`episode_id`、`book_id` 均做严格格式校验。
 - **上传/ZIP 限制**：单次上传最多 `MAX_UPLOAD_FILES` 个文件、总大小 ≤ `MAX_UPLOAD_TOTAL_MB`，单文件 ≤ 30 MB；EPUB/DOCX 限制 zip 条目数（5000）、单条解压大小（20 MB）、解压总量（128 MB）与压缩比（>200 倍拒绝）。
@@ -115,6 +127,14 @@ curl -OJ "http://127.0.0.1:8091/api/audio/merged.mp3?ip_id=demo-reader&book_id=<
 - 当前筛选范围没有任何已产出音频 → **404**（不会回退成全部音频）；本机缺少 ffmpeg 合并时 → **400**。
 - 工厂页「最近任务」的「打包下载全部音频」「合并为单个 MP3」与任务管理页的「打包下载当前筛选」「合并当前筛选」都严格作用于当前的状态/书籍/IP 筛选范围，并默认以书籍或文稿名称命名文件。
 
+### Ambient（环境白噪音）
+
+默认给新合成音频叠加极轻的程序合成环境音（非第三方录音，无版权素材），保证朗读人声始终为主：
+
+- `ambient` 可选 `rain`（细雨，默认）/ `heavy_rain`（大雨）/ `wind`（微风）/ `ocean`（海浪）/ `stream`（溪流）/ `fire`（篝火）/ `white`（白噪音）/ `off`（关闭）；均由 ffmpeg 程序合成、无第三方录音；支持 `POST /api/compose`、`/api/preview`、`/api/jobs/produce`、`/api/jobs/produce-batch`、整本导入/上传（form 字段）与书籍入队/重试接口。非法值返回 **400**。
+- 混音经 ffmpeg `anoisesrc` + 低通/高通程序生成，音量默认 `0.06`（硬上限 `0.12`），并经过 sidechaincompress 旁链闪避：人声响起时环境音自动再压低，不会抢过人声。
+- 环境音仅在 ffmpeg/混音成功时叠加；失败会自动保留纯人声，不阻断合成。可用 `TTS_AMBIENT_ENABLED=false` 整体关闭。
+
 ### Compose（粘贴文本）
 
 ```json
@@ -122,7 +142,8 @@ POST /api/compose
 {
   "ip_id": "demo-reader",
   "text": "雨停之后，巷口又响起卖豆浆的吆喝。",
-  "reading_style": "gentle_girl"
+  "reading_style": "gentle_girl",
+  "ambient": "rain"
 }
 
 → { "ok": true, "job_id": "…", "manuscript_path": "…", "title": "…" }
@@ -137,7 +158,8 @@ POST /api/preview
 {
   "ip_id": "demo-reader",
   "text": "雨停之后，巷口又响起卖豆浆的吆喝。",
-  "reading_style": "gentle_girl"
+  "reading_style": "gentle_girl",
+  "ambient": "rain"
 }
 
 → audio/mpeg（约前 120 字；默认 edge，快）
@@ -157,7 +179,7 @@ POST /api/produce
 }
 ```
 
-可选 `voice_id` / `reading_style`（`gentle_girl` | `warm_friend` | `literary` | `neutral`；空则用 IP YAML `prosody.preset`）。  
+可选 `voice_id` / `reading_style`（取值见 `GET /api/health` 的 `voice_choices` / `reading_presets`；空则用 IP YAML 默认）。  
 成功时 `status` 恒为 `produced`。长文会阻塞 HTTP；Web 试听台请用异步 jobs。
 
 ### Produce job（异步）
@@ -176,10 +198,10 @@ GET /api/jobs/{job_id}
 → status: queued | running | succeeded | failed
 ```
 
-进程内单 worker 串行执行；成功时含 `episode_id` / `audio_path`；失败时含 `error`。  
+进程内多 worker 并行执行（`JOB_WORKER_COUNT`，health 返回 `workers` / `worker_target`）；成功时含 `episode_id` / `audio_path`；失败时含 `error`。  
 `book_id` 可选（重试章节时保留书籍关联；缺省会按文稿路径/历史任务自动推断）。  
 失败自动重试：最多重试 **3** 次（`JOB_MAX_RETRIES`），每次指数退避 + 区间随机抖动（默认 `JOB_RETRY_BASE_SECONDS=15`、`JOB_RETRY_MAX_SECONDS=300`，即约 15–30s / 30–60s / 60–120s），期间任务回到 `queued` 并带 `retry_count` / `next_retry_at` / 上次 `error`；超过 3 次仍失败才最终置为 `failed`。  
-`GET /api/health` 的 `jobs` 为各状态计数；`reading_presets` 为工厂页可选朗读风格。
+`GET /api/health` 的 `jobs` 为各状态计数；`voice_choices` 为可选音色（中文标签），`reading_presets` 为工厂页可选朗读风格。
 
 ### Task management（任务管理页）
 
