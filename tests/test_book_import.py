@@ -272,3 +272,55 @@ def test_api_book_import_enqueue_detail_and_zip(tmp_path, monkeypatch):
             names = set(zf.namelist())
         assert "ch001-audio.mp3" in names
         assert "book.json" in names
+
+
+def test_api_upload_accepts_epub_and_md(tmp_path, monkeypatch):
+    import app.main as main_mod
+    from app.store import episode_store
+
+    monkeypatch.setattr(episode_store, "DB_PATH", tmp_path / "episodes.db")
+    monkeypatch.setattr("app.config.UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main_mod, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main_mod, "start_worker", lambda: None)
+    monkeypatch.setattr(main_mod, "stop_worker", lambda **kw: None)
+
+    with TestClient(main_mod.app) as client:
+        missing_rights = client.post(
+            "/api/uploads",
+            data={"ip_id": "demo-reader", "enqueue": "false"},
+            files={"files": ("book.epub", _epub_book(), "application/epub+zip")},
+        )
+        assert missing_rights.status_code == 400
+
+        res = client.post(
+            "/api/uploads",
+            data={
+                "ip_id": "demo-reader",
+                "default_rights_kind": "public_domain",
+                "default_rights_source": "公版",
+                "enqueue": "true",
+                "tts_provider": "mock",
+            },
+            files={"files": ("book.epub", _epub_book(), "application/epub+zip")},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["ok"] is True
+        epub_saved = body["saved"][0]
+        assert epub_saved["format"] == "epub"
+        assert epub_saved["chapter_count"] == 2
+        assert epub_saved["queued_count"] == 2
+        jobs = client.get(f"/api/jobs?book_id={epub_saved['book_id']}").json()["jobs"]
+        assert len(jobs) == 2
+
+        md_res = client.post(
+            "/api/uploads",
+            data={
+                "ip_id": "demo-reader",
+                "default_rights_kind": "original",
+                "enqueue": "false",
+            },
+            files={"files": ("notes.md", "# 标题\n\n正文。".encode(), "text/markdown")},
+        )
+        assert md_res.status_code == 200, md_res.text
+        assert md_res.json()["saved"][0]["filename"] == "notes.md"

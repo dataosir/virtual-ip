@@ -92,19 +92,18 @@ def enqueue_batch(
                 }
             )
             continue
-        if not force:
-            active = job_store.find_active_job(
-                ip_id=ip_id, manuscript_path=str(path)
+        active = job_store.find_active_job(
+            ip_id=ip_id, manuscript_path=str(path)
+        )
+        if active is not None:
+            skipped.append(
+                {
+                    "manuscript_path": str(path),
+                    "reason": "job_pending",
+                    "job_id": active["id"],
+                }
             )
-            if active is not None:
-                skipped.append(
-                    {
-                        "manuscript_path": str(path),
-                        "reason": "job_pending",
-                        "job_id": active["id"],
-                    }
-                )
-                continue
+            continue
         episode_id, existing = expected_audio_exists(
             ip_id=ip_id,
             manuscript_path=path,
@@ -121,16 +120,26 @@ def enqueue_batch(
                 }
             )
             continue
-        job = enqueue_produce(
-            ip_id=ip_id,
-            manuscript_path=str(path),
-            tts_provider=tts_provider,
-            voice_id=voice_id,
-            reading_style=reading_style,
-            default_rights_kind=default_rights_kind,
-            default_rights_source=default_rights_source,
-            book_id=book_id,
-        )
+        try:
+            job = enqueue_produce(
+                ip_id=ip_id,
+                manuscript_path=str(path),
+                tts_provider=tts_provider,
+                voice_id=voice_id,
+                reading_style=reading_style,
+                default_rights_kind=default_rights_kind,
+                default_rights_source=default_rights_source,
+                book_id=book_id,
+            )
+        except job_store.DuplicateActiveJobError as exc:
+            skipped.append(
+                {
+                    "manuscript_path": str(path),
+                    "reason": "job_pending",
+                    "job_id": exc.job_id,
+                }
+            )
+            continue
         queued.append(
             {
                 "job_id": job["id"],

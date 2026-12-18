@@ -14,6 +14,15 @@ JobStatus = Literal["queued", "running", "succeeded", "failed"]
 JOB_STATUSES: tuple[str, ...] = ("queued", "running", "succeeded", "failed")
 
 
+class DuplicateActiveJobError(RuntimeError):
+    """同一 IP + 文稿已有排队中/合成中的任务。"""
+
+    def __init__(self, existing: dict[str, Any]):
+        self.existing = existing
+        self.job_id = str(existing.get("id") or "")
+        super().__init__(f"该文稿已有进行中的任务（job_id={self.job_id}），请勿重复提交")
+
+
 def _db_path():
     return episode_store.DB_PATH
 
@@ -48,6 +57,17 @@ def _connect() -> sqlite3.Connection:
         """
     )
     _migrate(conn)
+    try:
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_produce_jobs_active
+            ON produce_jobs(ip_id, manuscript_path)
+            WHERE status IN ('queued', 'running')
+            """
+        )
+    except (sqlite3.IntegrityError, sqlite3.OperationalError):
+        # 旧库若已有重复活跃任务，仍由应用层去重兜底
+        pass
     conn.commit()
     return conn
 
@@ -89,32 +109,42 @@ def create_job(
     reading_style: str | None = None,
     book_id: str | None = None,
 ) -> dict[str, Any]:
+    existing = find_active_job(ip_id=ip_id, manuscript_path=manuscript_path)
+    if existing is not None:
+        raise DuplicateActiveJobError(existing)
+
     job_id = uuid.uuid4().hex
     now = _now()
-    with _connect() as conn:
-        conn.execute(
-            """
-            INSERT INTO produce_jobs (
-                id, ip_id, manuscript_path, tts_provider, status,
-                voice_id, default_rights_kind, default_rights_source,
-                reading_style, book_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                job_id,
-                ip_id,
-                manuscript_path,
-                tts_provider or "",
-                voice_id or "",
-                default_rights_kind or "",
-                default_rights_source or "",
-                reading_style or "",
-                book_id or "",
-                now,
-                now,
-            ),
-        )
-        conn.commit()
+    try:
+        with _connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO produce_jobs (
+                    id, ip_id, manuscript_path, tts_provider, status,
+                    voice_id, default_rights_kind, default_rights_source,
+                    reading_style, book_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    ip_id,
+                    manuscript_path,
+                    tts_provider or "",
+                    voice_id or "",
+                    default_rights_kind or "",
+                    default_rights_source or "",
+                    reading_style or "",
+                    book_id or "",
+                    now,
+                    now,
+                ),
+            )
+            conn.commit()
+    except sqlite3.IntegrityError as exc:
+        active = find_active_job(ip_id=ip_id, manuscript_path=manuscript_path)
+        if active is not None:
+            raise DuplicateActiveJobError(active) from exc
+        raise
     job = get_job(job_id)
     assert job is not None
     return job

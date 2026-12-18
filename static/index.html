@@ -365,9 +365,9 @@
         aria-label="口播正文"
       ></textarea>
       <div class="compose-foot">
-        <label class="drop-mini" id="drop" for="files" title="上传 .md / .txt">
+        <label class="drop-mini" id="drop" for="files" title="上传 .md / .epub / .txt">
           上传文件
-          <input type="file" id="files" accept=".md,.txt,.markdown,text/plain,text/markdown" multiple />
+          <input type="file" id="files" accept=".md,.markdown,.epub,.txt,text/plain,text/markdown,application/epub+zip" multiple />
         </label>
         <span class="file-chip" id="fileChip" hidden></span>
         <button type="button" class="ghost" id="btnClear" hidden>清除</button>
@@ -778,12 +778,12 @@
       const input = $("files");
       const transfer = new DataTransfer();
       [...dt.files].forEach((f) => {
-        if (/\.(md|txt|markdown)$/i.test(f.name) || f.type.startsWith("text/")) {
+        if (/\.(md|txt|markdown|epub)$/i.test(f.name) || f.type.startsWith("text/")) {
           transfer.items.add(f);
         }
       });
       if (!transfer.files.length) {
-        setStatus("请拖入 .md / .txt 文稿", true);
+        setStatus("请拖入 .md / .epub / .txt 文件", true);
         return;
       }
       input.files = transfer.files;

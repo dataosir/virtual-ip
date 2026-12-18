@@ -23,7 +23,7 @@
 | `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径 |
 | `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
 | `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json` |
-| `POST` | `/api/uploads` | multipart 上传已切好文稿，可选入队 |
+| `POST` | `/api/uploads` | multipart 上传文稿（.md/.txt 直入；.epub 自动拆章走整本流程），可选入队 |
 | `POST` | `/api/compose` | JSON 粘贴文本 → 落盘文稿并异步入队（工厂页口述） |
 | `POST` | `/api/preview` | 合成前短片试听（截断正文，默认 edge，返回 mp3，不入队） |
 | `POST` | `/api/produce` | **同步**产出一集（CLI / MCP） |

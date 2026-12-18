@@ -450,8 +450,48 @@ async def upload_manuscripts(
     dest_dir.mkdir(parents=True, exist_ok=True)
     saved: list[dict] = []
     paths: list[Path] = []
+    book_metas: list[dict] = []
     for f in files:
-        name = _safe_upload_name(f.filename or "untitled.md")
+        raw_name = Path(f.filename or "untitled.md").name
+        if raw_name.lower().endswith(".epub"):
+            data = await f.read(MAX_BOOK_BYTES + 1)
+            if not data:
+                raise HTTPException(status_code=400, detail=f"空文件: {raw_name}")
+            if len(data) > MAX_BOOK_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+                )
+            try:
+                meta = save_book(
+                    data,
+                    raw_name,
+                    ip_id=ip_id,
+                    rights_kind=default_rights_kind or "",
+                    rights_source=default_rights_source or "工厂页上传默认",
+                )
+            except BookImportError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            book_metas.append(meta)
+            saved.append(
+                {
+                    "filename": raw_name,
+                    "format": "epub",
+                    "book_id": meta["book_id"],
+                    "chapter_count": meta["chapter_count"],
+                    "book_dir": meta["book_dir"],
+                    "chapters": [
+                        {
+                            "episode_id": ch["episode_id"],
+                            "title": ch["title"],
+                            "manuscript_path": ch["manuscript_path"],
+                        }
+                        for ch in meta["chapters"]
+                    ],
+                }
+            )
+            continue
+        name = _safe_upload_name(raw_name)
         target = dest_dir / name
         data = await f.read()
         if not data:
@@ -477,15 +517,32 @@ async def upload_manuscripts(
         )
         for item in batch["queued"]:
             for s in saved:
-                if s["path"] == item["manuscript_path"]:
+                if s.get("path") == item["manuscript_path"]:
                     s["job_id"] = item["job_id"]
                     s["episode_id"] = item.get("episode_id")
         for item in batch["skipped"]:
             for s in saved:
-                if s["path"] == item["manuscript_path"]:
+                if s.get("path") == item["manuscript_path"]:
                     s["skipped"] = item.get("reason")
                     s["episode_id"] = item.get("episode_id")
                     s["audio_path"] = item.get("audio_path")
+    if enqueue and book_metas:
+        saved_books = [s for s in saved if s.get("format") == "epub"]
+        for meta, saved_book in zip(book_metas, saved_books, strict=True):
+            book_batch = enqueue_book(
+                ip_id=ip_id,
+                book_id=meta["book_id"],
+                tts_provider=tts_provider,
+                voice_id=voice_id,
+                reading_style=reading_style,
+                force=force,
+            )
+            saved_book["queued_count"] = book_batch["queued_count"]
+            saved_book["skipped_count"] = book_batch["skipped_count"]
+            message += (
+                f"；《{meta['title']}》自动拆 {meta['chapter_count']} 章，"
+                f"入队 {book_batch['queued_count']}，跳过 {book_batch['skipped_count']}"
+            )
 
     return UploadResponse(ok=True, ip_id=ip_id, saved=saved, message=message)
 
@@ -964,15 +1021,18 @@ def compose_text(req: ComposeRequest) -> ComposeResponse:
         rights_kind=req.default_rights_kind or "original",
         rights_source=req.default_rights_source or "工厂页口述",
     )
-    job = enqueue_produce(
-        ip_id=req.ip_id,
-        manuscript_path=str(dest),
-        tts_provider=req.tts_provider,
-        voice_id=req.voice_id,
-        reading_style=req.reading_style,
-        default_rights_kind=req.default_rights_kind or "original",
-        default_rights_source=req.default_rights_source or "工厂页口述",
-    )
+    try:
+        job = enqueue_produce(
+            ip_id=req.ip_id,
+            manuscript_path=str(dest),
+            tts_provider=req.tts_provider,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            default_rights_kind=req.default_rights_kind or "original",
+            default_rights_source=req.default_rights_source or "工厂页口述",
+        )
+    except job_store.DuplicateActiveJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ComposeResponse(
         ok=True,
         ip_id=req.ip_id,
@@ -988,15 +1048,18 @@ def produce_job(req: ProduceRequest) -> ProduceJobAccepted:
     path = _resolve_path(req.manuscript_path)
     if not path.is_file():
         raise HTTPException(status_code=404, detail=f"文稿不存在: {path}")
-    job = enqueue_produce(
-        ip_id=req.ip_id,
-        manuscript_path=str(path),
-        tts_provider=req.tts_provider,
-        voice_id=req.voice_id,
-        reading_style=req.reading_style,
-        default_rights_kind=req.default_rights_kind,
-        default_rights_source=req.default_rights_source,
-    )
+    try:
+        job = enqueue_produce(
+            ip_id=req.ip_id,
+            manuscript_path=str(path),
+            tts_provider=req.tts_provider,
+            voice_id=req.voice_id,
+            reading_style=req.reading_style,
+            default_rights_kind=req.default_rights_kind,
+            default_rights_source=req.default_rights_source,
+        )
+    except job_store.DuplicateActiveJobError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ProduceJobAccepted(job_id=job["id"], status="queued")
 
 

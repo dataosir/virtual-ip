@@ -149,3 +149,50 @@ def test_http_jobs_and_health(db: Path, monkeypatch: pytest.MonkeyPatch):
 
         health = client.get("/api/health").json()
         assert health["jobs"]["succeeded"] >= 1
+
+
+def test_duplicate_active_job_rejected_but_failed_can_retry(db: Path):
+    manuscript = str(ROOT / "sample-content/ep01-gongban-duanwen.md")
+    first = jobs_mod.enqueue_produce(
+        ip_id="demo-reader", manuscript_path=manuscript
+    )
+    with pytest.raises(job_store.DuplicateActiveJobError) as excinfo:
+        jobs_mod.enqueue_produce(ip_id="demo-reader", manuscript_path=manuscript)
+    assert excinfo.value.job_id == first["id"]
+
+    # 第一次失败后可重试
+    job_store.mark_failed(first["id"], "boom-1")
+    second = jobs_mod.enqueue_produce(
+        ip_id="demo-reader", manuscript_path=manuscript
+    )
+    assert second["id"] != first["id"]
+    # 多次失败后仍可继续重试
+    job_store.mark_failed(second["id"], "boom-2")
+    third = jobs_mod.enqueue_produce(
+        ip_id="demo-reader", manuscript_path=manuscript
+    )
+    assert third["id"] != second["id"]
+
+    # running 状态同样阻止重复提交
+    claimed = job_store.claim_next()
+    assert claimed is not None and claimed["id"] == third["id"]
+    with pytest.raises(job_store.DuplicateActiveJobError):
+        jobs_mod.enqueue_produce(ip_id="demo-reader", manuscript_path=manuscript)
+
+
+def test_http_duplicate_active_job_returns_409(db: Path, monkeypatch: pytest.MonkeyPatch):
+    import app.main as main_mod
+
+    monkeypatch.setattr(main_mod, "start_worker", lambda: None)
+    monkeypatch.setattr(main_mod, "stop_worker", lambda **kw: None)
+    payload = {
+        "ip_id": "demo-reader",
+        "manuscript_path": "sample-content/ep01-gongban-duanwen.md",
+        "tts_provider": "mock",
+    }
+    with TestClient(app) as client:
+        first = client.post("/api/jobs/produce", json=payload)
+        assert first.status_code == 200, first.text
+        dup = client.post("/api/jobs/produce", json=payload)
+        assert dup.status_code == 409
+        assert first.json()["job_id"] in dup.json()["detail"]
