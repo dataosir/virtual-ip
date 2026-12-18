@@ -57,6 +57,12 @@ from app.models.schemas import (
     StatusUpdateResponse,
     UploadResponse,
 )
+from app.services.audio_bundle import (
+    AudioBundleError,
+    collect_audio_items,
+    merge_audio_files,
+    write_audio_zip,
+)
 from app.services.batch import enqueue_batch
 from app.services.book_import import (
     MAX_BOOK_BYTES,
@@ -64,6 +70,7 @@ from app.services.book_import import (
     book_detail,
     enqueue_book,
     list_books,
+    load_book,
     save_book,
     split_book_bytes,
 )
@@ -305,6 +312,105 @@ def episode_audio(
         media_type=media,
         filename=audio.name,
         content_disposition_type="attachment" if download else "inline",
+    )
+
+
+def _temp_output(prefix: str, suffix: str) -> Path:
+    fd, name = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    os.close(fd)
+    Path(name).unlink(missing_ok=True)
+    return Path(name)
+
+
+def _remove_temp(path: Path):
+    def _cleanup() -> None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return BackgroundTask(_cleanup)
+
+
+def _bundle_items(ip_id: str, book_id: str | None) -> list[dict]:
+    if ip_id not in list_ips():
+        raise HTTPException(status_code=404, detail=f"未知 IP: {ip_id}")
+    try:
+        items = collect_audio_items(ip_id=ip_id, book_id=book_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not items:
+        raise HTTPException(status_code=404, detail="尚未产出任何音频")
+    return items
+
+
+def _bundle_safe_title(ip_id: str, book_id: str | None) -> str:
+    title = ip_id
+    if book_id:
+        try:
+            title = str(load_book(ip_id, book_id).get("title") or book_id)
+        except (FileNotFoundError, BookImportError):
+            title = book_id
+    return re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", title).strip("-") or ip_id
+
+
+@app.get("/api/audio/export.zip")
+def audio_export_zip(
+    ip_id: str = Query(...),
+    book_id: str | None = Query(default=None),
+) -> FileResponse:
+    """把某个 IP（或指定书籍）已产出的全部音频打包成 zip。"""
+    items = _bundle_items(ip_id, book_id)
+    title = _bundle_safe_title(ip_id, book_id)
+    tmp = _temp_output("vip-audio-", ".zip")
+    try:
+        write_audio_zip(
+            items,
+            tmp,
+            manifest={
+                "ip_id": ip_id,
+                "book_id": book_id or "",
+                "title": title,
+            },
+        )
+    except AudioBundleError as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        tmp,
+        media_type="application/zip",
+        filename=f"{title}-audio.zip",
+        background=_remove_temp(tmp),
+    )
+
+
+@app.get("/api/audio/merged.mp3")
+def audio_merged_mp3(
+    ip_id: str = Query(...),
+    book_id: str | None = Query(default=None),
+) -> FileResponse:
+    """把某个 IP（或指定书籍）已产出的音频按顺序合并成单个 MP3。"""
+    items = _bundle_items(ip_id, book_id)
+    title = _bundle_safe_title(ip_id, book_id)
+    tmp = _temp_output("vip-merged-", ".mp3")
+    try:
+        merge_audio_files(items, tmp)
+    except AudioBundleError as exc:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return FileResponse(
+        tmp,
+        media_type="audio/mpeg",
+        filename=f"{title}.mp3",
+        background=_remove_temp(tmp),
     )
 
 

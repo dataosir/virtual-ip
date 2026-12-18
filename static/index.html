@@ -251,6 +251,7 @@
       font-weight: 600;
     }
     .panel-head .muted { color: var(--muted); font-size: 0.82rem; }
+    .job-tools { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
 
     .job-list { display: flex; flex-direction: column; gap: 0.55rem; }
     .job {
@@ -410,7 +411,11 @@
     <section class="panel" aria-labelledby="tasks-title">
       <div class="panel-head">
         <h2 id="tasks-title">最近任务</h2>
-        <span class="muted" id="jobHint"></span>
+        <div class="job-tools">
+          <span class="muted" id="jobHint"></span>
+          <button type="button" class="linkish" id="btnZipAll" title="把当前 IP 已产出的全部音频打包成 zip">打包下载全部音频</button>
+          <button type="button" class="linkish" id="btnMergeAll" title="把当前 IP 已产出的音频按顺序合并为单个 MP3">合并为单个 MP3</button>
+        </div>
       </div>
       <div id="jobBox" class="empty">还没有任务</div>
     </section>
@@ -901,6 +906,58 @@
         $("btnPreview").disabled = false;
       }
     };
+
+    function filenameFromDisposition(header, fallback) {
+      if (!header) return fallback;
+      const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+      if (star) {
+        try { return decodeURIComponent(star[1].replace(/^"|"$/g, "")); } catch (e) { return star[1]; }
+      }
+      const plain = /filename="?([^";]+)"?/i.exec(header);
+      return plain ? plain[1] : fallback;
+    }
+
+    async function downloadAllAudio(kind) {
+      const ip = $("ipId").value;
+      if (!ip) return;
+      const btnZip = $("btnZipAll");
+      const btnMerge = $("btnMergeAll");
+      btnZip.disabled = true;
+      btnMerge.disabled = true;
+      setStatus(kind === "zip" ? "正在打包全部音频…" : "正在合并为单个 MP3…");
+      try {
+        const endpoint = kind === "zip" ? "/api/audio/export.zip" : "/api/audio/merged.mp3";
+        const res = await fetch(`${endpoint}?ip_id=${encodeURIComponent(ip)}`);
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(
+            typeof data.detail === "string"
+              ? data.detail
+              : JSON.stringify(data.detail || res.statusText)
+          );
+        }
+        const blob = await res.blob();
+        const fallback = kind === "zip" ? `${ip}-audio.zip` : `${ip}.mp3`;
+        const name = filenameFromDisposition(res.headers.get("content-disposition") || "", fallback);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus(kind === "zip" ? "音频压缩包已开始下载" : "合并 MP3 已开始下载");
+      } catch (e) {
+        setStatus("下载失败: " + String(e.message || e), true);
+      } finally {
+        btnZip.disabled = false;
+        btnMerge.disabled = false;
+      }
+    }
+
+    $("btnZipAll").onclick = () => downloadAllAudio("zip");
+    $("btnMergeAll").onclick = () => downloadAllAudio("merge");
 
     $("ipId").addEventListener("change", () => {
       jobsFingerprint = "";
