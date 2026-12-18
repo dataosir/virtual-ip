@@ -241,7 +241,7 @@ RATE_LIMIT_EXPENSIVE_PER_MINUTE = max(
 
 # 每日 TTS 字符预算（0 = 不限制；付费引擎给保守默认值）
 TTS_DAILY_CHAR_LIMITS = {
-    "edge": max(0, int(os.getenv("EDGE_DAILY_CHAR_LIMIT", "2000000"))),
+    "edge": max(0, int(os.getenv("EDGE_DAILY_CHAR_LIMIT", "10000000"))),
     "qwen": max(0, int(os.getenv("QWEN_DAILY_CHAR_LIMIT", "200000"))),
     "cosyvoice": max(0, int(os.getenv("COSYVOICE_DAILY_CHAR_LIMIT", "200000"))),
     "mock": max(0, int(os.getenv("MOCK_DAILY_CHAR_LIMIT", "0"))),
