@@ -252,6 +252,37 @@
     }
     .panel-head .muted { color: var(--muted); font-size: 0.82rem; }
     .job-tools { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+    .job-filters {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin: 0 0.2rem 0.65rem;
+    }
+    .job-filters label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .job-filters select {
+      appearance: none;
+      font: inherit;
+      font-size: 0.85rem;
+      padding: 0.32rem 1.7rem 0.32rem 0.65rem;
+      border: 1px solid var(--line);
+      border-radius: 0.6rem;
+      background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%23757575' d='M2.5 4.5 6 8l3.5-3.5z'/%3E%3C/svg%3E") no-repeat right 0.55rem center;
+      color: var(--ink);
+      max-width: 16rem;
+      text-overflow: ellipsis;
+    }
+    .job-filters select:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
 
     .job-list { display: flex; flex-direction: column; gap: 0.55rem; }
     .job {
@@ -417,6 +448,23 @@
           <button type="button" class="linkish" id="btnMergeAll" title="把当前 IP 已产出的音频按顺序合并为单个 MP3">合并为单个 MP3</button>
         </div>
       </div>
+      <div class="job-filters" aria-label="任务筛选">
+        <label>状态
+          <select id="jobStatusFilter">
+            <option value="">全部状态</option>
+            <option value="queued">排队中</option>
+            <option value="running">合成中</option>
+            <option value="succeeded">已完成</option>
+            <option value="failed">失败</option>
+          </select>
+        </label>
+        <label>书籍
+          <select id="bookFilter">
+            <option value="">全部书籍 / 单篇</option>
+          </select>
+        </label>
+        <button type="button" class="linkish" id="btnResetFilters" hidden>重置筛选</button>
+      </div>
       <div id="jobBox" class="empty">还没有任务</div>
     </section>
 
@@ -431,6 +479,7 @@
     let jobsFingerprint = "";
     let knownJobIds = new Set();
     let refreshInFlight = null;
+    let refreshQueued = false;
     let playerShown = false;
 
     function setStatus(msg, err) {
@@ -545,6 +594,7 @@
         if ([...ipSel.options].some((o) => o.value === "demo-reader")) {
           ipSel.value = "demo-reader";
         }
+        await refreshBookOptions();
 
         const voiceSel = $("voiceId");
         voiceSel.replaceChildren();
@@ -595,10 +645,12 @@
 
       if (!jobs.length) {
         knownJobIds = new Set();
+        const filtered = !!($("jobStatusFilter").value || $("bookFilter").value);
+        const emptyText = filtered ? "没有符合条件的任务" : "还没有任务";
         const box = $("jobBox");
-        if (box.className !== "empty" || box.textContent !== "还没有任务") {
+        if (box.className !== "empty" || box.textContent !== emptyText) {
           box.className = "empty";
-          box.textContent = "还没有任务";
+          box.textContent = emptyText;
         }
         return;
       }
@@ -670,13 +722,26 @@
       $("jobBox").replaceChildren(list);
     }
 
+    function jobsQuery() {
+      const params = new URLSearchParams();
+      const ip = $("ipId").value;
+      if (ip) params.set("ip_id", ip);
+      const status = $("jobStatusFilter").value;
+      if (status) params.set("status", status);
+      const book = $("bookFilter").value;
+      if (book) params.set("book_id", book);
+      params.set("limit", "40");
+      return params.toString();
+    }
+
     async function refreshJobs(opts = {}) {
-      if (refreshInFlight) return refreshInFlight;
+      if (refreshInFlight) {
+        refreshQueued = true;
+        return refreshInFlight;
+      }
       refreshInFlight = (async () => {
         try {
-          const ip = $("ipId").value;
-          const q = ip ? `?ip_id=${encodeURIComponent(ip)}&limit=40` : "?limit=40";
-          const data = await api("/api/jobs" + q);
+          const data = await api("/api/jobs?" + jobsQuery());
           const jobs = data.jobs || [];
           const fp = jobsKey(jobs);
           if (fp !== jobsFingerprint) {
@@ -701,9 +766,56 @@
           if (!opts.quiet) setStatus(String(e.message || e), true);
         } finally {
           refreshInFlight = null;
+          if (refreshQueued) {
+            refreshQueued = false;
+            await refreshJobs();
+          }
         }
       })();
       return refreshInFlight;
+    }
+
+    async function refreshBookOptions() {
+      const sel = $("bookFilter");
+      const current = sel.value;
+      const ip = $("ipId").value;
+      let books = [];
+      try {
+        if (ip) {
+          const data = await api(`/api/books?ip_id=${encodeURIComponent(ip)}`);
+          books = data.books || [];
+        }
+      } catch (e) {
+        books = [];
+      }
+      sel.replaceChildren(new Option("全部书籍 / 单篇", ""));
+      books.forEach((b) => {
+        const counts = b.jobs || {};
+        const done = (counts.succeeded || 0) + (counts.failed || 0) + (counts.running || 0) + (counts.queued || 0);
+        const total = counts.total || b.chapter_count || 0;
+        const title = b.title || b.source_filename || b.book_id;
+        const suffix = total ? `（${done}/${total}）` : "";
+        sel.appendChild(new Option(`${title}${suffix}`, b.book_id));
+      });
+      if (current && [...sel.options].some((o) => o.value === current)) {
+        sel.value = current;
+      } else {
+        sel.value = "";
+      }
+      syncFilterUi();
+    }
+
+    function syncFilterUi() {
+      const active = !!($("jobStatusFilter").value || $("bookFilter").value);
+      $("btnResetFilters").hidden = !active;
+    }
+
+    function onJobFilterChange() {
+      syncFilterUi();
+      jobsFingerprint = "";
+      knownJobIds = new Set();
+      stopPoll();
+      refreshJobs();
     }
 
     let previewObjectUrl = null;
@@ -894,6 +1006,7 @@
           }
           setStatus(data.message || "已入队");
           $("files").value = "";
+          await refreshBookOptions();
         }
         syncFileChip();
         jobsFingerprint = "";
@@ -959,10 +1072,19 @@
     $("btnZipAll").onclick = () => downloadAllAudio("zip");
     $("btnMergeAll").onclick = () => downloadAllAudio("merge");
 
-    $("ipId").addEventListener("change", () => {
+    $("jobStatusFilter").addEventListener("change", onJobFilterChange);
+    $("bookFilter").addEventListener("change", onJobFilterChange);
+    $("btnResetFilters").onclick = () => {
+      $("jobStatusFilter").value = "";
+      $("bookFilter").value = "";
+      onJobFilterChange();
+    };
+
+    $("ipId").addEventListener("change", async () => {
       jobsFingerprint = "";
       knownJobIds = new Set();
       stopPoll();
+      await refreshBookOptions();
       refreshJobs();
     });
     boot();

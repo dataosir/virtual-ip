@@ -31,7 +31,7 @@
 | `POST` | `/api/produce` | **同步**产出一集（CLI / MCP） |
 | `POST` | `/api/jobs/produce` | **异步**投递一集 |
 | `POST` | `/api/jobs/produce-batch` | 目录/路径列表批量入队（已有音频默认跳过） |
-| `GET` | `/api/jobs` | 任务列表 |
+| `GET` | `/api/jobs?status=&ip_id=&book_id=&limit=` | 任务列表（支持按状态 / IP / 书籍筛选） |
 | `GET` | `/api/jobs/{job_id}` | 查询任务状态 |
 
 音频命名：与源文稿 **stem** 相同（如 `ch03-夜雨.mp3`），不再固定 `episode.mp3`。
