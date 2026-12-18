@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.book_import import book_detail
+from app.store import job_store
 from app.store.episode_store import list_episodes
 
 
@@ -17,14 +18,31 @@ class AudioBundleError(RuntimeError):
     """打包或合并音频失败。"""
 
 
+JOB_FILTER_STATUSES: tuple[str, ...] = ("queued", "running", "succeeded", "failed")
+
+
+def normalize_filter_status(status: str | None) -> str | None:
+    value = (status or "").strip()
+    if value and value not in JOB_FILTER_STATUSES:
+        raise ValueError(f"未知任务状态: {value}")
+    return value or None
+
+
 def collect_audio_items(
-    *, ip_id: str, book_id: str | None = None
+    *,
+    ip_id: str,
+    book_id: str | None = None,
+    status: str | None = None,
 ) -> list[dict[str, Any]]:
-    """按产出顺序返回有音频文件的节目列表。"""
+    """按产出顺序返回有音频文件的节目列表，可按状态/书籍筛选。"""
+    normalized_status = normalize_filter_status(status)
     items: list[dict[str, Any]] = []
     if book_id:
         detail = book_detail(ip_id, book_id)
         for ch in detail.get("chapters") or []:
+            item_status = str(ch.get("status") or "succeeded")
+            if normalized_status and item_status != normalized_status:
+                continue
             episode_id = str(ch.get("episode_id") or "")
             raw = str(ch.get("audio_path") or "")
             if not raw:
@@ -34,15 +52,18 @@ def collect_audio_items(
                 continue
             items.append(
                 {
+                    "ip_id": ip_id,
                     "episode_id": episode_id,
                     "title": str(ch.get("title") or episode_id),
                     "audio_path": str(path),
                     "filename": path.name,
                     "book_id": book_id,
+                    "status": item_status,
                 }
             )
         return items
 
+    status_by_episode = job_store.latest_episode_statuses(ip_id)
     rows = list_episodes(ip_id=ip_id)
     rows.sort(
         key=lambda r: (
@@ -57,13 +78,19 @@ def collect_audio_items(
         path = Path(raw)
         if not path.is_file():
             continue
+        episode_id = str(row.get("episode_id") or "")
+        item_status = status_by_episode.get(episode_id, "succeeded")
+        if normalized_status and item_status != normalized_status:
+            continue
         items.append(
             {
-                "episode_id": str(row.get("episode_id") or ""),
-                "title": str(row.get("title") or row.get("episode_id") or ""),
+                "ip_id": ip_id,
+                "episode_id": episode_id,
+                "title": str(row.get("title") or episode_id),
                 "audio_path": str(path),
                 "filename": path.name,
                 "book_id": "",
+                "status": item_status,
             }
         )
     return items

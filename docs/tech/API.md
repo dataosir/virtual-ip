@@ -29,8 +29,8 @@
 | `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
 | `POST` | `/api/books/{ip_id}/{book_id}/retry-failed` | 复查并仅重试确实无音频的失败章节，自动保留 `book_id`/`trace_id` 关联 |
 | `GET` | `/api/books/{ip_id}/{book_id}/export.zip` | 打包已产出章节音频 + `book.json` |
-| `GET` | `/api/audio/export.zip?ip_id=&book_id=` | 批量打包某 IP（或指定书籍）已产出的全部音频 zip（含 `manifest.json`）；文件名默认取书籍/文稿标题 |
-| `GET` | `/api/audio/merged.mp3?ip_id=&book_id=` | 用 ffmpeg 按顺序把已产出音频合并成单个 MP3；文件名默认取书籍/文稿标题 |
+| `GET` | `/api/audio/export.zip?ip_id=&book_id=&status=` | 批量打包当前筛选范围（IP/书籍/任务状态）已产出的全部音频 zip（含 `manifest.json`）；`ip_id` 可省略表示全部 IP；文件名默认取书籍/文稿标题 |
+| `GET` | `/api/audio/merged.mp3?ip_id=&book_id=&status=` | 用 ffmpeg 按顺序把当前筛选范围已产出音频合并成单个 MP3；文件名默认取书籍/文稿标题 |
 | `POST` | `/api/uploads` | multipart 上传文稿（.md/.txt 直入；.epub 自动拆章走整本流程），可选入队 |
 | `POST` | `/api/compose` | JSON 粘贴文本 → 落盘文稿并异步入队（工厂页口述） |
 | `POST` | `/api/preview` | 合成前短片试听（截断正文，默认 edge，返回 mp3，不入队） |
@@ -92,7 +92,7 @@ curl -X POST http://127.0.0.1:8091/api/books/demo-reader/<book_id>/retry-failed 
 
 ### Bulk download / merge（批量下载与合并单文件）
 
-不用逐集点「下载」：按 `ip_id` 一次性取走该 IP 下所有已产出的音频，或带 `book_id` 只取某本书的章节音频。
+不用逐集点「下载」：按 `ip_id`、`book_id`、`status` 筛选范围一次性取走已产出的音频；三个参数可任意组合，`ip_id` 省略表示全部 IP。
 
 ```bash
 # 打包当前 IP 全部已产出音频（zip 内含音频 + manifest.json）
@@ -101,15 +101,19 @@ curl -OJ "http://127.0.0.1:8091/api/audio/export.zip?ip_id=demo-reader"
 # 只打包某本书（按章节顺序）
 curl -OJ "http://127.0.0.1:8091/api/audio/export.zip?ip_id=demo-reader&book_id=<book_id>"
 
+# 只打包状态为已完成（succeeded）的音频；failed/queued 等没有音频的状态会返回 404
+curl -OJ "http://127.0.0.1:8091/api/audio/export.zip?ip_id=demo-reader&status=succeeded"
+
 # 合并为单个 MP3（需要本机 ffmpeg）
 curl -OJ "http://127.0.0.1:8091/api/audio/merged.mp3?ip_id=demo-reader&book_id=<book_id>"
 ```
 
+- 筛选参数与 `/api/jobs` 一致：`status` 支持 `queued|running|succeeded|failed`，非法状态返回 **400**；`book_id` 指定书籍；`ip_id` 省略时跨全部 IP 汇总。
 - 书籍维度按 `book.json` 章节顺序输出；IP 维度按节目创建时间/`episode_id` 排序。
-- zip 里音频文件名与源文稿 stem 一致，重名时自动加 `episode_id` 前缀；`manifest.json` 记录每集 `episode_id` / `title` / `file` / `bytes`。
+- zip 里音频文件名与源文稿 stem 一致，重名时自动加 `episode_id` 前缀；`manifest.json` 记录筛选条件（`ip_id` / `book_id` / `status`）及每集 `episode_id` / `title` / `file` / `bytes`。
 - 合并走 ffmpeg concat filter，统一重采样为 44.1kHz 立体声 MP3（128kbps），章节头尾直接衔接。
-- 没有任何已产出音频 → **404**；本机缺少 ffmpeg 合并时 → **400**。
-- 工厂页「最近任务」右上角有「打包下载全部音频」「合并为单个 MP3」两个按钮，作用于当前选中的 IP；若「书籍」筛选选中某本书，则只打包/合并该书并默认以书名命名文件。
+- 当前筛选范围没有任何已产出音频 → **404**（不会回退成全部音频）；本机缺少 ffmpeg 合并时 → **400**。
+- 工厂页「最近任务」的「打包下载全部音频」「合并为单个 MP3」与任务管理页的「打包下载当前筛选」「合并当前筛选」都严格作用于当前的状态/书籍/IP 筛选范围，并默认以书籍或文稿名称命名文件。
 
 ### Compose（粘贴文本）
 

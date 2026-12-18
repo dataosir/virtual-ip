@@ -104,6 +104,7 @@ from app.services.audio_bundle import (
     AudioBundleError,
     collect_audio_items,
     merge_audio_files,
+    normalize_filter_status,
     write_audio_zip,
 )
 from app.services.batch import enqueue_batch
@@ -540,29 +541,100 @@ def _remove_temp(path: Path):
     return BackgroundTask(_cleanup)
 
 
-def _bundle_items(ip_id: str, book_id: str | None) -> list[dict]:
-    if ip_id not in list_ips():
-        raise HTTPException(status_code=404, detail=f"未知 IP: {ip_id}")
+def _normalize_bundle_filters(
+    ip_id: str | None, book_id: str | None, status: str | None
+) -> tuple[str | None, str | None, str | None]:
     try:
-        items = collect_audio_items(ip_id=ip_id, book_id=book_id)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except BookImportError as exc:
+        normalized_status = normalize_filter_status(status)
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return (
+        (ip_id or "").strip() or None,
+        (book_id or "").strip() or None,
+        normalized_status,
+    )
+
+
+def _bundle_targets(
+    ip_id: str | None, book_id: str | None
+) -> list[tuple[str, str | None]]:
+    ips = list_ips()
+    if ip_id:
+        if ip_id not in ips:
+            raise HTTPException(status_code=404, detail=f"未知 IP: {ip_id}")
+        return [(ip_id, book_id)]
+    if book_id:
+        try:
+            summaries = list_books()
+        except BookImportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        targets = [
+            (str(item.get("ip_id") or ""), book_id)
+            for item in summaries
+            if str(item.get("book_id") or "") == book_id
+            and str(item.get("ip_id") or "") in ips
+        ]
+        if not targets:
+            raise HTTPException(status_code=404, detail=f"未找到书籍: {book_id}")
+        return targets
+    return [(ip, None) for ip in ips]
+
+
+def _bundle_items(
+    ip_id: str | None, book_id: str | None, status: str | None
+) -> list[dict]:
+    items: list[dict] = []
+    for target_ip, target_book in _bundle_targets(ip_id, book_id):
+        try:
+            items.extend(
+                collect_audio_items(
+                    ip_id=target_ip, book_id=target_book, status=status
+                )
+            )
+        except FileNotFoundError as exc:
+            if ip_id or not book_id:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            continue
+        except BookImportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not items:
-        raise HTTPException(status_code=404, detail="尚未产出任何音频")
+        labels: list[str] = []
+        if book_id:
+            labels.append("指定书籍")
+        if status:
+            labels.append(f"状态={status}")
+        suffix = f"（筛选：{'、'.join(labels)}）" if labels else ""
+        raise HTTPException(
+            status_code=404, detail=f"当前筛选范围尚未产出任何音频{suffix}"
+        )
     return items
 
 
 def _bundle_safe_title(
-    ip_id: str, book_id: str | None, items: list[dict] | None = None
+    ip_id: str | None, book_id: str | None, items: list[dict] | None = None
 ) -> str:
     """打包/合并文件名默认取书籍标题，其次单篇文稿标题。"""
     title = ""
     if book_id:
-        try:
-            title = str(load_book(ip_id, book_id).get("title") or book_id)
-        except (FileNotFoundError, BookImportError):
+        candidate_ips: list[str] = []
+        if ip_id:
+            candidate_ips.append(ip_id)
+        if items:
+            for it in items:
+                item_ip = str(it.get("ip_id") or "")
+                if item_ip and item_ip not in candidate_ips:
+                    candidate_ips.append(item_ip)
+        for candidate_ip in candidate_ips:
+            try:
+                title = str(
+                    load_book(candidate_ip, book_id).get("title") or book_id
+                )
+                break
+            except (FileNotFoundError, BookImportError):
+                continue
+        if not title:
             title = book_id
     elif items:
         titles = {str(it.get("title") or "").strip() for it in items}
@@ -570,54 +642,90 @@ def _bundle_safe_title(
         if len(titles) == 1:
             title = next(iter(titles))
         else:
-            episode_to_book: dict[str, str] = {}
-            try:
-                summaries = list_books(ip_id=ip_id)
-            except Exception:
-                summaries = []
-            for summary in summaries:
-                bid = str(summary.get("book_id") or "")
-                if not bid:
-                    continue
-                try:
-                    meta = load_book(ip_id, bid)
-                except (FileNotFoundError, BookImportError):
-                    continue
-                book_title = str(meta.get("title") or summary.get("title") or bid)
-                for ch in meta.get("chapters") or []:
-                    ep = str(ch.get("episode_id") or "")
-                    if ep:
-                        episode_to_book.setdefault(ep, book_title)
-            matched = {
-                episode_to_book.get(str(it.get("episode_id") or "")) for it in items
+            book_refs = {
+                (
+                    str(it.get("ip_id") or ""),
+                    str(it.get("book_id") or ""),
+                )
+                for it in items
+                if it.get("book_id")
             }
-            if matched and None not in matched:
-                unique = {m for m in matched if m}
-                if len(unique) == 1:
-                    title = next(iter(unique))
-        if not title:
-            title = str(items[0].get("title") or "")
+            if len(book_refs) == 1:
+                ref_ip, ref_book = next(iter(book_refs))
+                try:
+                    title = str(
+                        load_book(ref_ip, ref_book).get("title") or ref_book
+                    )
+                except (FileNotFoundError, BookImportError):
+                    title = ref_book
+            if not title:
+                episode_to_book: dict[tuple[str, str], str] = {}
+                try:
+                    summaries = (
+                        list_books(ip_id=ip_id) if ip_id else list_books()
+                    )
+                except BookImportError:
+                    summaries = []
+                for summary in summaries:
+                    summary_ip = str(summary.get("ip_id") or "")
+                    bid = str(summary.get("book_id") or "")
+                    if not bid:
+                        continue
+                    try:
+                        meta = load_book(summary_ip, bid)
+                    except (FileNotFoundError, BookImportError):
+                        continue
+                    book_title = str(
+                        meta.get("title") or summary.get("title") or bid
+                    )
+                    for ch in meta.get("chapters") or []:
+                        ep = str(ch.get("episode_id") or "")
+                        if ep:
+                            episode_to_book.setdefault(
+                                (summary_ip, ep), book_title
+                            )
+                matched = {
+                    episode_to_book.get(
+                        (
+                            str(it.get("ip_id") or ""),
+                            str(it.get("episode_id") or ""),
+                        )
+                    )
+                    for it in items
+                }
+                if matched and None not in matched:
+                    unique = {m for m in matched if m}
+                    if len(unique) == 1:
+                        title = next(iter(unique))
+            if not title:
+                title = str(items[0].get("title") or "")
     if not title:
-        title = ip_id
-    return re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", title).strip("-") or ip_id
+        title = ip_id or "全部音频"
+    cleaned = re.sub(r"[^\w\-\u4e00-\u9fff]+", "-", title).strip("-")
+    return cleaned or (ip_id or "音频")
 
 
 @app.get("/api/audio/export.zip")
 def audio_export_zip(
-    ip_id: str = Query(...),
+    ip_id: str | None = Query(default=None),
     book_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
 ) -> FileResponse:
-    """把某个 IP（或指定书籍）已产出的全部音频打包成 zip。"""
-    items = _bundle_items(ip_id, book_id)
-    title = _bundle_safe_title(ip_id, book_id, items)
+    """把筛选范围内已产出的全部音频打包成 zip。"""
+    ip_scope, book_scope, status_filter = _normalize_bundle_filters(
+        ip_id, book_id, status
+    )
+    items = _bundle_items(ip_scope, book_scope, status_filter)
+    title = _bundle_safe_title(ip_scope, book_scope, items)
     tmp = _temp_output("vip-audio-", ".zip")
     try:
         write_audio_zip(
             items,
             tmp,
             manifest={
-                "ip_id": ip_id,
-                "book_id": book_id or "",
+                "ip_id": ip_scope or "",
+                "book_id": book_scope or "",
+                "status": status_filter or "",
                 "title": title,
             },
         )
@@ -637,12 +745,16 @@ def audio_export_zip(
 
 @app.get("/api/audio/merged.mp3")
 def audio_merged_mp3(
-    ip_id: str = Query(...),
+    ip_id: str | None = Query(default=None),
     book_id: str | None = Query(default=None),
+    status: str | None = Query(default=None),
 ) -> FileResponse:
-    """把某个 IP（或指定书籍）已产出的音频按顺序合并成单个 MP3。"""
-    items = _bundle_items(ip_id, book_id)
-    title = _bundle_safe_title(ip_id, book_id, items)
+    """把筛选范围内已产出的音频按顺序合并成单个 MP3。"""
+    ip_scope, book_scope, status_filter = _normalize_bundle_filters(
+        ip_id, book_id, status
+    )
+    items = _bundle_items(ip_scope, book_scope, status_filter)
+    title = _bundle_safe_title(ip_scope, book_scope, items)
     tmp = _temp_output("vip-merged-", ".mp3")
     try:
         merge_audio_files(items, tmp)

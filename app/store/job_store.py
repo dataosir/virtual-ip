@@ -503,6 +503,25 @@ def fail_stale_running(*, older_than_seconds: int = 3600) -> int:
         return int(cur.rowcount)
 
 
+def latest_episode_statuses(ip_id: str) -> dict[str, str]:
+    """按 episode_id 取每个节目最新一条已关联任务的 status。"""
+    if not _db_path().is_file():
+        return {}
+    with _connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT episode_id, status FROM produce_jobs
+            WHERE ip_id=? AND episode_id != ''
+            ORDER BY created_at DESC, id DESC
+            """,
+            (ip_id,),
+        ).fetchall()
+    statuses: dict[str, str] = {}
+    for row in rows:
+        statuses.setdefault(str(row["episode_id"]), str(row["status"]))
+    return statuses
+
+
 def count_by_status() -> dict[str, int]:
     counts = {s: 0 for s in JOB_STATUSES}
     if not _db_path().is_file():

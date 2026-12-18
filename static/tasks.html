@@ -235,6 +235,22 @@
       letter-spacing: -0.015em;
     }
     .panel-head .muted { color: var(--tertiary); font-size: 0.78rem; }
+    .job-tools { display: flex; align-items: center; gap: 0.35rem; flex-wrap: wrap; }
+    .job-tools button {
+      border: 1px solid var(--line);
+      background: var(--surface-solid);
+      color: var(--ink);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 0.4rem 0.72rem;
+      border-radius: 999px;
+    }
+    .job-tools button:hover:not(:disabled) {
+      border-color: rgba(0, 113, 227, 0.35);
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .job-tools button:disabled { opacity: 0.45; cursor: not-allowed; }
     .toolbar {
       display: flex;
       flex-wrap: wrap;
@@ -546,6 +562,8 @@
       .stat { padding: 0.8rem 0.9rem; border-radius: 16px; }
       .panel { padding: 0.85rem; border-radius: 20px; }
       .panel-head { align-items: flex-start; }
+      .job-tools { width: 100%; }
+      .job-tools button { flex: 1 1 auto; }
       .job { padding: 0.85rem 0.9rem; border-radius: 14px; }
       .toolbar label { flex: 1 1 100%; }
       .toolbar .spacer { width: 100%; }
@@ -602,7 +620,11 @@
           <h2 id="all-tasks-title">全部任务</h2>
           <span class="muted" id="listHint"></span>
         </div>
-        <button type="button" class="pill" id="btnRefresh">刷新</button>
+        <div class="job-tools">
+          <button type="button" class="pill" id="btnZipFiltered" title="打包下载当前筛选范围已产出的全部音频">打包下载当前筛选</button>
+          <button type="button" class="pill" id="btnMergeFiltered" title="把当前筛选范围已产出的音频合并为单个 MP3">合并当前筛选</button>
+          <button type="button" class="pill" id="btnRefresh">刷新</button>
+        </div>
       </div>
       <div class="toolbar" aria-label="任务筛选">
         <label>IP
@@ -926,14 +948,92 @@
       $("btnNext").disabled = state.offset + state.limit >= total;
     }
 
-    function queryString() {
+    function filterParams() {
       const params = new URLSearchParams();
       if (state.status) params.set("status", state.status);
       if (state.ip) params.set("ip_id", state.ip);
       if (state.book) params.set("book_id", state.book);
+      return params;
+    }
+
+    function filterScopeLabel() {
+      const bits = [];
+      const ipSel = $("fIp");
+      if (state.ip) bits.push("IP：" + (ipSel.selectedOptions[0]?.textContent || state.ip));
+      const statusSel = $("fStatus");
+      if (state.status) {
+        bits.push("状态：" + (statusSel.selectedOptions[0]?.textContent || state.status));
+      }
+      const bookSel = $("fBook");
+      if (state.book) bits.push("书籍：" + (bookSel.selectedOptions[0]?.textContent || state.book));
+      return bits.length ? bits.join("，") : "全部任务";
+    }
+
+    function syncBulkTitles() {
+      const scope = filterScopeLabel();
+      $("btnZipFiltered").title = `打包下载当前筛选范围（${scope}）已产出的全部音频`;
+      $("btnMergeFiltered").title = `把当前筛选范围（${scope}）已产出的音频合并为单个 MP3`;
+    }
+
+    function queryString() {
+      const params = filterParams();
       params.set("limit", String(state.limit));
       params.set("offset", String(state.offset));
       return params.toString();
+    }
+
+    function filenameFromDisposition(header, fallback) {
+      if (!header) return fallback;
+      const star = /filename\*=UTF-8''([^;]+)/i.exec(header);
+      if (star) {
+        try { return decodeURIComponent(star[1].replace(/^"|"$/g, "")); } catch (e) { return star[1]; }
+      }
+      const plain = /filename="?([^";]+)"?/i.exec(header);
+      return plain ? plain[1] : fallback;
+    }
+
+    async function downloadFilteredAudio(kind) {
+      const btnZip = $("btnZipFiltered");
+      const btnMerge = $("btnMergeFiltered");
+      const scope = filterScopeLabel();
+      const actionLabel = kind === "zip" ? "打包" : "合并";
+      btnZip.disabled = true;
+      btnMerge.disabled = true;
+      setStatus(`正在${actionLabel}当前筛选范围（${scope}）音频…`);
+      try {
+        const endpoint = kind === "zip" ? "/api/audio/export.zip" : "/api/audio/merged.mp3";
+        const params = filterParams();
+        const res = await fetch(`${endpoint}?${params.toString()}`);
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const traceId = (data && data.trace_id) || res.headers.get("X-Trace-Id") || "";
+          const msg = typeof data.detail === "string"
+            ? data.detail
+            : JSON.stringify(data.detail || res.statusText);
+          throw new Error(traceId ? `${msg} [traceId: ${traceId}]` : msg);
+        }
+        const blob = await res.blob();
+        const fallback = kind === "zip" ? "音频.zip" : "音频.mp3";
+        const name = filenameFromDisposition(res.headers.get("content-disposition") || "", fallback);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus(
+          kind === "zip"
+            ? `音频压缩包已开始下载（${scope}）`
+            : `合并 MP3 已开始下载（${scope}）`
+        );
+      } catch (e) {
+        setStatus("下载失败: " + String(e.message || e), true);
+      } finally {
+        btnZip.disabled = false;
+        btnMerge.disabled = false;
+      }
     }
 
     async function loadJobs({ quiet = false } = {}) {
@@ -951,6 +1051,7 @@
         updateSummary(data.summary);
         renderJobs(rows);
         renderPager(rows);
+        syncBulkTitles();
         setConn("已连接");
         if (!quiet) setStatus("");
       } catch (e) {
@@ -1040,6 +1141,8 @@
     $("fLimit").addEventListener("change", onFilterChange);
     $("fIp").addEventListener("change", onIpChange);
     $("btnRefresh").addEventListener("click", () => loadJobs());
+    $("btnZipFiltered").addEventListener("click", () => downloadFilteredAudio("zip"));
+    $("btnMergeFiltered").addEventListener("click", () => downloadFilteredAudio("merge"));
     $("btnReset").addEventListener("click", async () => {
       $("fStatus").value = "";
       $("fIp").value = "";

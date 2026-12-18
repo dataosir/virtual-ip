@@ -1022,10 +1022,10 @@
           listen.textContent = "试听";
           listen.onclick = () => playEpisode(j.ip_id, j.episode_id, j.title || name);
           const dl = document.createElement("a");
-          dl.href = `/api/episodes/${j.ip_id}/${j.episode_id}/audio?download=1`;
+          dl.href = `/api/episodes/${encodeURIComponent(j.ip_id)}/${encodeURIComponent(j.episode_id)}/audio?download=1`;
           dl.textContent = "下载";
           const zip = document.createElement("a");
-          zip.href = `/api/episodes/${j.ip_id}/${j.episode_id}/export.zip`;
+          zip.href = `/api/episodes/${encodeURIComponent(j.ip_id)}/${encodeURIComponent(j.episode_id)}/export.zip`;
           zip.textContent = "打包";
           ops.append(listen, dl, zip);
           card.appendChild(ops);
@@ -1045,14 +1045,32 @@
       $("jobBox").replaceChildren(list);
     }
 
-    function jobsQuery() {
+    function filterParams({ includeIp = true } = {}) {
       const params = new URLSearchParams();
       const ip = $("ipId").value;
-      if (ip) params.set("ip_id", ip);
+      if (includeIp && ip) params.set("ip_id", ip);
       const status = $("jobStatusFilter").value;
       if (status) params.set("status", status);
       const book = $("bookFilter").value;
       if (book) params.set("book_id", book);
+      return params;
+    }
+
+    function filterScopeLabel() {
+      const bits = [];
+      const statusSel = $("jobStatusFilter");
+      if (statusSel.value) {
+        bits.push("状态：" + (statusSel.selectedOptions[0]?.textContent || statusSel.value));
+      }
+      const bookSel = $("bookFilter");
+      if (bookSel.value) {
+        bits.push("书籍：" + (bookSel.selectedOptions[0]?.textContent || bookSel.value));
+      }
+      return bits.length ? bits.join("，") : "全部任务";
+    }
+
+    function jobsQuery() {
+      const params = filterParams();
       params.set("limit", "40");
       return params.toString();
     }
@@ -1131,6 +1149,9 @@
     function syncFilterUi() {
       const active = !!($("jobStatusFilter").value || $("bookFilter").value);
       $("btnResetFilters").hidden = !active;
+      const scope = filterScopeLabel();
+      $("btnZipAll").title = `打包下载当前筛选范围（${scope}）已产出的全部音频，默认以书籍或文稿名称命名`;
+      $("btnMergeAll").title = `把当前筛选范围（${scope}）已产出的音频按顺序合并为单个 MP3`;
     }
 
     function onJobFilterChange() {
@@ -1359,22 +1380,22 @@
       if (!ip) return;
       const btnZip = $("btnZipAll");
       const btnMerge = $("btnMergeAll");
+      const scope = filterScopeLabel();
+      const actionLabel = kind === "zip" ? "打包" : "合并";
       btnZip.disabled = true;
       btnMerge.disabled = true;
-      setStatus(kind === "zip" ? "正在打包全部音频…" : "正在合并为单个 MP3…");
+      setStatus(`正在${actionLabel}当前筛选范围（${scope}）音频…`);
       try {
         const endpoint = kind === "zip" ? "/api/audio/export.zip" : "/api/audio/merged.mp3";
-        const book = $("bookFilter") ? $("bookFilter").value : "";
-        const params = new URLSearchParams({ ip_id: ip });
-        if (book) params.set("book_id", book);
+        const params = filterParams();
         const res = await fetch(`${endpoint}?${params.toString()}`);
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
-          throw new Error(
-            typeof data.detail === "string"
+          const traceId = (data && data.trace_id) || res.headers.get("X-Trace-Id") || "";
+          const msg = typeof data.detail === "string"
               ? data.detail
-              : JSON.stringify(data.detail || res.statusText)
-          );
+              : JSON.stringify(data.detail || res.statusText);
+          throw new Error(traceId ? `${msg} [traceId: ${traceId}]` : msg);
         }
         const blob = await res.blob();
         const fallback = kind === "zip" ? `${ip}-audio.zip` : `${ip}.mp3`;
@@ -1387,7 +1408,11 @@
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setStatus(kind === "zip" ? "音频压缩包已开始下载" : "合并 MP3 已开始下载");
+        setStatus(
+          kind === "zip"
+            ? `音频压缩包已开始下载（${scope}）`
+            : `合并 MP3 已开始下载（${scope}）`
+        );
       } catch (e) {
         setStatus("下载失败: " + String(e.message || e), true);
       } finally {

@@ -99,6 +99,86 @@ def test_general_zip_download_all_produced_audio(tmp_path, monkeypatch):
         assert manifest["count"] == 2
 
 
+def test_audio_bundle_filters_match_task_filters(tmp_path, monkeypatch):
+    meta = _produce_chapters(tmp_path, monkeypatch, count=2)
+    from app.store import job_store
+
+    failed_manuscript = Path(meta["chapters"][2]["manuscript_path"])
+    failed_job = job_store.create_job(
+        ip_id="demo-reader",
+        manuscript_path=str(failed_manuscript),
+        book_id=meta["book_id"],
+    )
+    job_store.mark_failed(failed_job["id"], "mock failure")
+
+    main_mod, _ = _client(monkeypatch)
+    with TestClient(main_mod.app) as client:
+        succeeded = client.get(
+            "/api/audio/export.zip",
+            params={
+                "ip_id": "demo-reader",
+                "book_id": meta["book_id"],
+                "status": "succeeded",
+            },
+        )
+        assert succeeded.status_code == 200, succeeded.text
+        with zipfile.ZipFile(io.BytesIO(succeeded.content)) as zf:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest["status"] == "succeeded"
+        assert manifest["count"] == 2
+
+        failed = client.get(
+            "/api/audio/export.zip",
+            params={
+                "ip_id": "demo-reader",
+                "book_id": meta["book_id"],
+                "status": "failed",
+            },
+        )
+        assert failed.status_code == 404
+        assert "尚未产出" in failed.json()["detail"]
+        assert "状态=failed" in failed.json()["detail"]
+
+        queued = client.get(
+            "/api/audio/export.zip",
+            params={"ip_id": "demo-reader", "status": "queued"},
+        )
+        assert queued.status_code == 404
+
+        merged_failed = client.get(
+            "/api/audio/merged.mp3",
+            params={"ip_id": "demo-reader", "status": "failed"},
+        )
+        assert merged_failed.status_code == 404
+
+        invalid = client.get(
+            "/api/audio/export.zip",
+            params={"ip_id": "demo-reader", "status": "unknown"},
+        )
+        assert invalid.status_code == 400
+        assert "未知任务状态" in invalid.json()["detail"]
+
+        all_ips = client.get(
+            "/api/audio/export.zip", params={"status": "succeeded"}
+        )
+        assert all_ips.status_code == 200, all_ips.text
+        with zipfile.ZipFile(io.BytesIO(all_ips.content)) as zf:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest["ip_id"] == ""
+        assert manifest["status"] == "succeeded"
+        assert manifest["count"] == 2
+
+        by_book = client.get(
+            "/api/audio/export.zip",
+            params={"book_id": meta["book_id"], "status": "succeeded"},
+        )
+        assert by_book.status_code == 200, by_book.text
+        with zipfile.ZipFile(io.BytesIO(by_book.content)) as zf:
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+        assert manifest["book_id"] == meta["book_id"]
+        assert manifest["count"] == 2
+
+
 def test_merged_audio_endpoint_merges_chapters_in_order(tmp_path, monkeypatch):
     meta = _produce_chapters(tmp_path, monkeypatch)
     main_mod, _ = _client(monkeypatch)
