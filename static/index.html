@@ -711,6 +711,18 @@
       font-size: 0.74rem;
       word-break: break-word;
     }
+    .quality-panel {
+      margin-top: 0.5rem;
+      padding: 0.55rem 0.65rem;
+      border-radius: 10px;
+      background: var(--warn-soft);
+      color: var(--warn);
+      font-size: 0.76rem;
+      line-height: 1.45;
+    }
+    .quality-title { font-weight: 600; margin-bottom: 0.25rem; }
+    .quality-list { margin: 0; padding-left: 1.05rem; }
+    .chapter-quality { flex: 1 1 100%; color: var(--warn); font-size: 0.72rem; line-height: 1.4; }
 
     .book-edit-dialog {
       border: 1px solid var(--line-strong);
@@ -806,6 +818,36 @@
     .book-edit-actions button.primary {
       padding: 0.5rem 1rem;
       font-size: 0.84rem;
+    }
+    .reparse-check {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+    .reparse-check input { width: auto; }
+    .reparse-row {
+      display: grid;
+      grid-template-columns: 2.1rem minmax(0, 1fr) auto;
+      align-items: baseline;
+      gap: 0.35rem;
+      padding: 0.36rem 0.48rem;
+      border-radius: 8px;
+      background: var(--fill);
+    }
+    .reparse-row-title {
+      font-size: 0.8rem;
+      font-weight: 500;
+      color: var(--ink);
+      word-break: break-all;
+    }
+    .reparse-row-preview {
+      grid-column: 2 / 4;
+      font-size: 0.72rem;
+      color: var(--tertiary);
+      line-height: 1.4;
+      word-break: break-word;
     }
 
     .chapter-edit-dialog {
@@ -1187,6 +1229,33 @@
       </div>
     </form>
   </dialog>
+  <dialog id="bookReparseDialog" class="book-edit-dialog" aria-labelledby="bookReparseHeading">
+    <form id="bookReparseForm" class="book-edit-form">
+      <div class="book-edit-head">
+        <h2 id="bookReparseHeading">重新解析书籍</h2>
+        <button type="button" class="linkish" id="bookReparseClose">关闭</button>
+      </div>
+      <div class="chapter-edit-hint" id="bookReparseInfo"></div>
+      <label class="book-edit-field">重新上传源文件（可选，留空沿用已保存源文件）
+        <input id="bookReparseFile" type="file" accept=".txt,.md,.markdown,.epub,.docx">
+      </label>
+      <label class="reparse-check">
+        <input id="bookReparseEnqueue" type="checkbox">
+        解析后自动生成缺失/变更章节的音频（正文未变章节保留原音频）
+      </label>
+      <div class="book-edit-chapters-head">
+        <span>解析预览</span>
+        <span class="muted" id="bookReparseSummary"></span>
+      </div>
+      <div id="bookReparsePreview" class="book-edit-chapters"></div>
+      <p class="status" id="bookReparseStatus" role="status"></p>
+      <div class="book-edit-actions">
+        <button type="button" class="linkish" id="bookReparsePreviewBtn">预览解析</button>
+        <button type="button" class="linkish" id="bookReparseCancel">取消</button>
+        <button type="submit" class="primary" id="bookReparseApply">应用重新解析</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="chapterEditDialog" class="book-edit-dialog chapter-edit-dialog" aria-labelledby="chapterEditHeading">
     <form id="chapterEditForm" class="book-edit-form">
       <div class="book-edit-head">
@@ -1210,7 +1279,7 @@
   <script>
     const $ = (id) => document.getElementById(id);
     let pollTimer = null;
-    let jobsFingerprint = "";
+    let jobsFingerprint = null;
     let knownJobIds = new Set();
     let refreshInFlight = null;
     let refreshQueued = false;
@@ -1608,8 +1677,10 @@
         return refreshInFlight;
       }
       refreshInFlight = (async () => {
+        const requestedQuery = jobsQuery();
         try {
-          const data = await api("/api/jobs?" + jobsQuery());
+          const data = await api("/api/jobs?" + requestedQuery);
+          if (requestedQuery !== jobsQuery()) return;
           const jobs = data.jobs || [];
           const fp = jobsKey(jobs);
           if (fp !== jobsFingerprint) {
@@ -1631,9 +1702,10 @@
           if (hasActive(jobs)) ensurePoll();
           else stopPoll();
         } catch (e) {
-          if (!opts.quiet) setStatus(String(e.message || e), true);
+          if (!opts.quiet && requestedQuery === jobsQuery()) setStatus(String(e.message || e), true);
         } finally {
           refreshInFlight = null;
+          if (requestedQuery !== jobsQuery()) refreshQueued = true;
           if (refreshQueued) {
             refreshQueued = false;
             await refreshJobs();
@@ -1755,7 +1827,7 @@
         box.textContent = `没有符合筛选条件的书籍（${labels[filter] || filter}）`;
         return;
       }
-      hint.textContent = `${visible.length}/${books.length} 本 · 可展开章节重新生成单章，或整书重新生成全部`;
+      hint.textContent = `${visible.length}/${books.length} 本 · 可展开章节重新生成单章、整书重新生成，或重新解析章节结构`;
       const list = document.createElement("div");
       list.className = "job-list";
       visible.forEach((b) => {
@@ -1766,6 +1838,8 @@
         const running = Number(jobs.running || 0);
         const queued = Number(jobs.queued || 0);
         const pending = Number(jobs.pending || Math.max(0, total - succeeded - failed - running - queued));
+        const qualityCount = Number(b.quality_issue_count || 0);
+        const qualityBlocked = !!b.quality_blocked;
         const title = b.title || b.source_filename || b.book_id;
 
         const card = document.createElement("article");
@@ -1813,7 +1887,7 @@
         progress.appendChild(bar);
         card.appendChild(progress);
 
-        if (failed || running || queued || pending) {
+        if (failed || running || queued || pending || qualityCount) {
           const stats = document.createElement("div");
           stats.className = "book-stats";
           const bits = [];
@@ -1821,6 +1895,7 @@
           if (queued) bits.push(["排队", queued, "run"]);
           if (pending) bits.push(["待生成", pending, ""]);
           if (failed) bits.push(["失败", failed, "bad"]);
+          if (qualityCount) bits.push([qualityBlocked ? "待确认质量提示" : "质量提示", qualityCount, "bad"]);
           bits.forEach(([label, value, cls]) => {
             const chip = document.createElement("span");
             chip.className = `badge ${cls}`;
@@ -1922,6 +1997,13 @@
           cover.textContent = "下载封面";
           ops.appendChild(cover);
         }
+        const reparseBtn = document.createElement("button");
+        reparseBtn.type = "button";
+        reparseBtn.className = "linkish";
+        reparseBtn.textContent = "重新解析";
+        reparseBtn.title = "沿用已保存源文件或上传新文件，重新拆章并校验质量；正文未变章节保留原音频";
+        reparseBtn.onclick = () => openReparseDialog(b, reparseBtn);
+        ops.appendChild(reparseBtn);
         const editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "linkish";
@@ -2017,6 +2099,191 @@
         row.append(num, input, up, down);
         box.appendChild(row);
       });
+    }
+
+    let reparseState = null;
+    let reparseBusy = false;
+
+    function setReparseStatus(message, isError = false) {
+      const el = $("bookReparseStatus");
+      if (!el) return;
+      el.textContent = message || "";
+      el.classList.toggle("err", !!isError);
+    }
+
+    function closeReparseDialog() {
+      if (reparseBusy) return;
+      const dlg = $("bookReparseDialog");
+      if (dlg && dlg.open) dlg.close();
+      reparseState = null;
+      setReparseStatus("");
+    }
+
+    function reparseSourceFormData() {
+      const fd = new FormData();
+      const input = $("bookReparseFile");
+      const file = input && input.files && input.files[0];
+      if (file) fd.append("file", file);
+      return fd;
+    }
+
+    function renderReparsePreview(data) {
+      const box = $("bookReparsePreview");
+      const summary = $("bookReparseSummary");
+      box.replaceChildren();
+      const count = Number(data.chapter_count || 0);
+      const fromUpload = data.source_from_upload ? "本次上传" : "已保存";
+      if (summary) {
+        summary.textContent = `${count} 章 · 源文件 ${data.source_filename || "—"}（${fromUpload}）`;
+      }
+      const issues = data.quality_issues || [];
+      if (issues.length) {
+        const panel = document.createElement("div");
+        panel.className = "quality-panel";
+        const title = document.createElement("div");
+        title.className = "quality-title";
+        title.textContent = `解析质量提示 ${issues.length} 条${data.quality_blocked ? " · 应用后将暂缓自动入队" : ""}`;
+        panel.appendChild(title);
+        const ul = document.createElement("ul");
+        ul.className = "quality-list";
+        issues.slice(0, 12).forEach((item) => {
+          const li = document.createElement("li");
+          li.textContent = `第 ${item.index || "?"} 章 · ${item.title || "未命名章节"}：${item.message || item.code}`;
+          ul.appendChild(li);
+        });
+        if (issues.length > 12) {
+          const more = document.createElement("li");
+          more.textContent = `还有 ${issues.length - 12} 条提示…`;
+          ul.appendChild(more);
+        }
+        panel.appendChild(ul);
+        box.appendChild(panel);
+      }
+      const list = document.createElement("div");
+      list.className = "book-edit-chapters";
+      (data.chapters || []).forEach((ch) => {
+        const row = document.createElement("div");
+        row.className = "reparse-row";
+        const num = document.createElement("span");
+        num.className = "book-edit-num";
+        num.textContent = String(ch.index || "").padStart(3, "0");
+        const name = document.createElement("div");
+        name.className = "reparse-row-title";
+        name.textContent = ch.title || `第 ${ch.index} 章`;
+        const chars = document.createElement("span");
+        chars.className = "muted";
+        chars.textContent = `${ch.chars || 0} 字`;
+        row.append(num, name, chars);
+        if (ch.preview) {
+          const preview = document.createElement("div");
+          preview.className = "reparse-row-preview";
+          preview.textContent = ch.preview;
+          row.appendChild(preview);
+        }
+        list.appendChild(row);
+      });
+      box.appendChild(list);
+    }
+
+    async function runReparsePreview() {
+      if (!reparseState || reparseBusy) return;
+      const { book } = reparseState;
+      reparseBusy = true;
+      const btn = $("bookReparsePreviewBtn");
+      if (btn) btn.disabled = true;
+      setReparseStatus("正在解析预览…");
+      try {
+        const data = await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/reparse/preview`,
+          { method: "POST", body: reparseSourceFormData() }
+        );
+        if (!reparseState) return;
+        reparseState.preview = data;
+        renderReparsePreview(data);
+        setReparseStatus(
+          `预览完成：共 ${data.chapter_count} 章，质量提示 ${data.quality_issue_count || 0} 条${data.quality_blocked ? "（应用后需确认质量提示才会自动生成）" : ""}`
+        );
+      } catch (e) {
+        if (!reparseState) return;
+        $("bookReparsePreview").replaceChildren();
+        if ($("bookReparseSummary")) $("bookReparseSummary").textContent = "";
+        setReparseStatus("解析预览失败：" + String(e.message || e), true);
+      } finally {
+        reparseBusy = false;
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function openReparseDialog(book) {
+      const title = book.title || book.source_filename || book.book_id;
+      reparseState = {
+        book,
+        key: `${book.ip_id}/${book.book_id}`,
+        preview: null,
+      };
+      $("bookReparseFile").value = "";
+      $("bookReparseEnqueue").checked = false;
+      $("bookReparseInfo").textContent = `《${title}》当前源文件：${book.source_filename || "未保存（需上传一份源文件）"}`;
+      $("bookReparsePreview").replaceChildren();
+      $("bookReparseSummary").textContent = "";
+      setReparseStatus("");
+      $("bookReparseDialog").showModal();
+      runReparsePreview();
+    }
+
+    async function applyReparse(ev) {
+      if (ev) ev.preventDefault();
+      if (!reparseState || reparseBusy) return;
+      const { book, key } = reparseState;
+      const title = book.title || book.source_filename || book.book_id;
+      const enqueue = !!$("bookReparseEnqueue").checked;
+      if (!window.confirm(
+        `确定重新解析《${title}》？\n旧章节、源文件与封面会先备份；正文未变章节保留原 episode_id 与已有音频，变更/新增章节${enqueue ? "将自动生成音频" : "不会自动生成音频"}。`
+      )) return;
+      reparseBusy = true;
+      const applyBtn = $("bookReparseApply");
+      const previewBtn = $("bookReparsePreviewBtn");
+      if (applyBtn) applyBtn.disabled = true;
+      if (previewBtn) previewBtn.disabled = true;
+      setReparseStatus("正在重新解析并备份原书目录…");
+      try {
+        const fd = reparseSourceFormData();
+        if (enqueue) fd.append("enqueue", "true");
+        const payload = bookPayload(false);
+        if (payload.voice_id) fd.append("voice_id", payload.voice_id);
+        if (payload.reading_style) fd.append("reading_style", payload.reading_style);
+        if (payload.ambient) fd.append("ambient", payload.ambient);
+        if (payload.force) fd.append("force", "true");
+        const data = await api(
+          `/api/books/${encodeURIComponent(book.ip_id)}/${encodeURIComponent(book.book_id)}/reparse`,
+          { method: "POST", body: fd }
+        );
+        let msg = `《${data.title || title}》已重新解析：${data.chapter_count} 章，保留 ${data.preserved_chapters} 章，新增/变更 ${data.new_chapters} 章，移除 ${data.removed_chapters} 章`;
+        if (data.enqueue_skipped === "quality_blocked") {
+          msg += "；存在质量高亮提示，已暂缓生成音频";
+        } else if (enqueue) {
+          msg += `；入队 ${data.queued_count ?? 0} 章`;
+        }
+        if (Number(data.quality_issue_count || 0) > 0) {
+          msg += `（质量提示 ${data.quality_issue_count} 条）`;
+        }
+        bookDetailsCache.delete(key);
+        booksFingerprint = "";
+        jobsFingerprint = null;
+        reparseState = null;
+        const dlg = $("bookReparseDialog");
+        if (dlg && dlg.open) dlg.close();
+        setReparseStatus("");
+        setBooksStatus(msg);
+        await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
+        ensurePoll();
+      } catch (e) {
+        setReparseStatus("重新解析失败：" + String(e.message || e), true);
+      } finally {
+        reparseBusy = false;
+        if (applyBtn) applyBtn.disabled = false;
+        if (previewBtn) previewBtn.disabled = false;
+      }
     }
 
     async function openBookEditor(book, button) {
@@ -2204,7 +2471,7 @@
             }
           : state.book;
         booksFingerprint = "";
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         closeChapterEditor();
         const label = updatedCh.title || updatedCh.filename || `第 ${updatedCh.index || ""} 章`;
         setBooksStatus(
@@ -2269,6 +2536,36 @@
       const jobs = detail.jobs || {};
       summary.textContent = `共 ${chapters.length} 章 · 已完成 ${jobs.succeeded || 0} · 失败 ${jobs.failed || 0} · 进行中 ${(jobs.running || 0) + (jobs.queued || 0)} · 待生成 ${jobs.pending || 0}`;
       container.appendChild(summary);
+      const qualityIssues = detail.quality_issues || [];
+      const issueByIndex = new Map();
+      qualityIssues.forEach((item) => {
+        const key = Number(item.index || 0);
+        if (!issueByIndex.has(key)) issueByIndex.set(key, []);
+        issueByIndex.get(key).push(item);
+      });
+      if (qualityIssues.length) {
+        const panel = document.createElement("div");
+        panel.className = "quality-panel";
+        const pTitle = document.createElement("div");
+        pTitle.className = "quality-title";
+        pTitle.textContent = `导入质量提示 ${qualityIssues.length} 条${detail.quality_blocked ? " · 已暂缓自动入队，确认后再生成" : ""}`;
+        panel.appendChild(pTitle);
+        const ul = document.createElement("ul");
+        ul.className = "quality-list";
+        qualityIssues.slice(0, 20).forEach((item) => {
+          const li = document.createElement("li");
+          const title = item.title || "未命名章节";
+          li.textContent = `第 ${item.index || "?"} 章 · ${title}：${item.message || item.code}`;
+          ul.appendChild(li);
+        });
+        if (qualityIssues.length > 20) {
+          const more = document.createElement("li");
+          more.textContent = `还有 ${qualityIssues.length - 20} 条提示…`;
+          ul.appendChild(more);
+        }
+        panel.appendChild(ul);
+        container.appendChild(panel);
+      }
       const list = document.createElement("div");
       list.className = "chapter-list";
       chapters.forEach((ch) => {
@@ -2284,6 +2581,13 @@
         meta.className = "chapter-meta";
         meta.textContent = `${ch.filename || ""}${ch.chars ? ` · ${ch.chars} 字` : ""}`;
         main.append(name, meta);
+        const rowIssues = issueByIndex.get(Number(ch.index || 0)) || [];
+        if (rowIssues.length) {
+          const q = document.createElement("div");
+          q.className = "chapter-quality";
+          q.textContent = "质量提示：" + rowIssues.map((it) => it.message || it.code).join("；");
+          main.appendChild(q);
+        }
         row.appendChild(main);
 
         const st = ch.status || "pending";
@@ -2364,7 +2668,7 @@
         setBooksStatus(`《${book.title || book.book_id}》${title} 已重新入队`);
         bookDetailsCache.delete(`${book.ip_id}/${book.book_id}`);
         booksFingerprint = "";
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
         ensurePoll();
       } catch (e) {
@@ -2419,7 +2723,7 @@
           { method: "POST", body: fd }
         );
         booksFingerprint = "";
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         setBooksStatus(`《${title}》封面已更新`);
         await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
       } catch (e) {
@@ -2450,7 +2754,7 @@
         bookDetailsCache.delete(key);
         bookDetailLoading.delete(key);
         booksFingerprint = "";
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         knownJobIds = new Set();
         setBooksStatus(
           `已删除《${data.title || title}》：移除 ${data.removed_jobs ?? 0} 条任务记录、${data.removed_export_dirs ?? 0} 个章节导出目录`
@@ -2497,7 +2801,7 @@
         setBooksStatus(msg);
         bookDetailsCache.delete(`${book.ip_id}/${book.book_id}`);
         booksFingerprint = "";
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         await Promise.all([refreshBooks({ quiet: true }), refreshBookOptions(), refreshJobs()]);
         ensurePoll();
       } catch (e) {
@@ -2522,8 +2826,11 @@
 
     function onJobFilterChange() {
       syncFilterUi();
-      jobsFingerprint = "";
+      jobsFingerprint = null;
       knownJobIds = new Set();
+      $("jobHint").textContent = "";
+      $("jobBox").className = "empty";
+      $("jobBox").textContent = "正在筛选…";
       stopPoll();
       refreshJobs();
     }
@@ -2577,7 +2884,7 @@
           }),
         });
         setStatus("已重新入队");
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         booksFingerprint = "";
         await refreshJobs();
         await refreshBooks({ quiet: true });
@@ -2726,7 +3033,7 @@
           await refreshBooks({ quiet: true });
         }
         syncFileChip();
-        jobsFingerprint = "";
+        jobsFingerprint = null;
         await refreshJobs();
         ensurePoll();
       } catch (e) {
@@ -2814,6 +3121,28 @@
     $("bookEditDialog").addEventListener("click", (ev) => {
       if (ev.target === $("bookEditDialog")) closeBookEditor();
     });
+    $("bookReparseForm").addEventListener("submit", applyReparse);
+    $("bookReparsePreviewBtn").addEventListener("click", runReparsePreview);
+    $("bookReparseCancel").addEventListener("click", closeReparseDialog);
+    $("bookReparseClose").addEventListener("click", closeReparseDialog);
+    $("bookReparseFile").addEventListener("change", () => {
+      if (!reparseState || reparseBusy) return;
+      $("bookReparsePreview").replaceChildren();
+      $("bookReparseSummary").textContent = "";
+      setReparseStatus("已选择新源文件，正在解析预览…");
+      runReparsePreview();
+    });
+    $("bookReparseDialog").addEventListener("cancel", (ev) => {
+      if (reparseBusy) {
+        ev.preventDefault();
+        return;
+      }
+      reparseState = null;
+      setReparseStatus("");
+    });
+    $("bookReparseDialog").addEventListener("click", (ev) => {
+      if (ev.target === $("bookReparseDialog")) closeReparseDialog();
+    });
     $("chapterEditForm").addEventListener("submit", (ev) => saveChapterEditor(false, ev));
     $("chapterEditSaveRun").addEventListener("click", () => saveChapterEditor(true));
     $("chapterEditCancel").addEventListener("click", closeChapterEditor);
@@ -2852,7 +3181,7 @@
 
     $("ipId").addEventListener("change", async () => {
       syncIpDefaultVoiceLabel();
-      jobsFingerprint = "";
+      jobsFingerprint = null;
       booksFingerprint = "";
       bookDetailsCache.clear();
       expandedBooks.clear();

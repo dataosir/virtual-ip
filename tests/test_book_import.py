@@ -63,6 +63,46 @@ def _epub_book() -> bytes:
     return buf.getvalue()
 
 
+def _epub_h2_with_wrapper_h1() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>结构测试</dc:title></metadata>"
+            '<manifest>'
+            '<item id="p0" href="p0.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="p2" href="p2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="p3" href="p3.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="p0"/><itemref idref="p1"/>'
+            '<itemref idref="p2"/><itemref idref="p3"/></spine>'
+            "</package>",
+        )
+        zf.writestr("p0.xhtml", "<html><body><h1>扉页</h1><p>扉页内容。</p></body></html>")
+        zf.writestr(
+            "p1.xhtml",
+            "<html><body><h2>第一章</h2><h3>1</h3><p>第一章正文。</p></body></html>",
+        )
+        zf.writestr(
+            "p2.xhtml",
+            "<html><body><h2>第二章</h2><h3>1</h3><p>第二章正文。</p></body></html>",
+        )
+        zf.writestr("p3.xhtml", "<html><body><h1>版权页</h1><p>版权信息。</p></body></html>")
+    return buf.getvalue()
+
+
 def _docx_book() -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -120,6 +160,33 @@ def test_split_epub_spine_documents():
     assert parsed.title == "测试之书"
     assert [ch.title for ch in parsed.chapters] == ["第一章 出发", "第二章 抵达"]
     assert "出发的清晨" in parsed.chapters[0].body
+
+
+def test_split_epub_h2_chapters_with_h1_wrapper_docs():
+    from app.services.book_import import split_book_bytes
+
+    parsed = split_book_bytes("test.epub", _epub_h2_with_wrapper_h1())
+    assert [ch.title for ch in parsed.chapters] == [
+        "扉页",
+        "第一章",
+        "第二章",
+        "版权页",
+    ]
+    assert "第一章正文" in parsed.chapters[1].body
+    assert "第二章正文" in parsed.chapters[2].body
+
+
+def test_split_skips_toc_chapter_in_markdown():
+    from app.services.book_import import split_book_bytes
+
+    md = (
+        "# 书名\n\n"
+        "## 目录\n\n第一章 开始……\n\n第二章 继续……\n\n"
+        "## 第一章 开始\n\n第一章正文内容。\n\n"
+        "## 第二章 继续\n\n第二章正文内容。\n"
+    ).encode("utf-8")
+    parsed = split_book_bytes("书.md", md)
+    assert [ch.title for ch in parsed.chapters] == ["第一章 开始", "第二章 继续"]
 
 
 def test_split_docx_headings():
@@ -209,7 +276,14 @@ def test_api_book_import_enqueue_detail_and_zip(tmp_path, monkeypatch):
             files={"file": ("书.md", _markdown_book(), "text/markdown")},
         )
         assert preview.status_code == 200, preview.text
-        assert preview.json()["chapter_count"] == 3
+        preview_body = preview.json()
+        assert preview_body["chapter_count"] == 3
+        assert preview_body["quality_issue_count"] == 3
+        assert preview_body["quality_blocked"] is False
+        assert all(
+            issue["code"] == "too_short"
+            for issue in preview_body["quality_issues"]
+        )
 
         bad_rights = client.post(
             "/api/books/import",
@@ -233,6 +307,8 @@ def test_api_book_import_enqueue_detail_and_zip(tmp_path, monkeypatch):
         body = res.json()
         book_id = body["book_id"]
         assert body["chapter_count"] == 3
+        assert body["quality_issue_count"] == 3
+        assert body["quality_blocked"] is False
         assert body["queued_count"] == 3
         assert body["jobs"]["queued"] == 3
         assert len(body["chapters"]) == 3
@@ -418,3 +494,326 @@ def test_epub_internal_doctype_without_entity_reference():
         zf.writestr("OEBPS/content.opf", "<package/>")
     with pytest.raises(BookImportError):
         split_book_bytes("xxe.epub", bad.getvalue())
+
+
+def _epub_toc_book() -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>测试之书</dc:title></metadata>"
+            '<manifest>'
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>'
+            '<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="toc" href="text/toc.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            "<spine toc=\"ncx\"><itemref idref=\"c1\"/><itemref idref=\"c2\"/>"
+            '<itemref idref="toc"/></spine>'
+            "</package>",
+        )
+        zf.writestr(
+            "OEBPS/toc.ncx",
+            '<?xml version="1.0"?>'
+            '<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
+            "<navMap>"
+            '<navPoint id="n1"><navLabel><text>第一章 出发</text></navLabel>'
+            '<content src="text/ch1.xhtml"/></navPoint>'
+            '<navPoint id="n2"><navLabel><text>第二章 抵达</text></navLabel>'
+            '<content src="text/ch2.xhtml"/></navPoint>'
+            "</navMap></ncx>",
+        )
+        for name, heading, body in (
+            ("OEBPS/text/ch1.xhtml", "第一章 出发", "出发的清晨很冷。"),
+            ("OEBPS/text/ch2.xhtml", "第二章 抵达", "抵达时天已经黑了。"),
+        ):
+            zf.writestr(
+                name,
+                "<html><head><title>测试之书</title></head><body>"
+                f'<p><span class="bold">{heading}</span></p>'
+                f"<p>{body}</p></body></html>",
+            )
+        zf.writestr(
+            "OEBPS/text/toc.xhtml",
+            "<html><head><title>测试之书</title></head><body>"
+            "<p><span>目录</span></p>"
+            '<p><a href="Xiao_Gou_Qian_Qian_split_001.html#p1">第一章 出发</a></p>'
+            '<p><a href="Xiao_Gou_Qian_Qian_split_002.html#p2">第二章 抵达</a></p>'
+            "</body></html>",
+        )
+    return buf.getvalue()
+
+
+def test_split_epub_uses_toc_titles_and_skips_toc_page():
+    from app.services.book_import import split_book_bytes
+
+    parsed = split_book_bytes("test.epub", _epub_toc_book())
+    assert parsed.title == "测试之书"
+    assert [ch.title for ch in parsed.chapters] == ["第一章 出发", "第二章 抵达"]
+    assert parsed.chapters[0].body == "出发的清晨很冷。"
+    assert parsed.chapters[1].body == "抵达时天已经黑了。"
+
+
+def _epub_with_embedded_cover() -> tuple[bytes, bytes]:
+    import base64
+
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n1cAAAAASUVORK5CYII="
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>有封面的书</dc:title><dc:creator>测试作者</dc:creator>"
+            '<meta name="cover" content="cover-img"/>'
+            "</metadata>"
+            '<manifest>'
+            '<item id="cover-img" href="images/cover.png" media-type="image/png"/>'
+            '<item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="c1"/></spine>'
+            "</package>",
+        )
+        zf.writestr("OEBPS/images/cover.png", png)
+        zf.writestr(
+            "OEBPS/text/ch1.xhtml",
+            "<html><body><h1>第一章 开始</h1><p>正文内容。</p></body></html>",
+        )
+    return buf.getvalue(), png
+
+
+def test_import_uses_epub_cover_and_author(tmp_path, monkeypatch):
+    from app.services.book_import import load_book, save_book
+
+    monkeypatch.setattr("app.config.UPLOAD_DIR", tmp_path / "uploads")
+    epub, png = _epub_with_embedded_cover()
+    meta = save_book(
+        epub,
+        "有封面.epub",
+        ip_id="demo-reader",
+        rights_kind="public_domain",
+        rights_source="公版",
+    )
+    book_dir = Path(meta["book_dir"])
+    assert (book_dir / "cover.png").read_bytes() == png
+    assert not (book_dir / "cover.jpg").exists()
+    loaded = load_book("demo-reader", meta["book_id"])
+    assert loaded["author"] == "测试作者"
+    assert loaded["chapter_count"] == 1
+
+
+def test_import_generates_template_cover_when_missing(tmp_path, monkeypatch):
+    from app.services.book_import import save_book
+
+    monkeypatch.setattr("app.config.UPLOAD_DIR", tmp_path / "uploads")
+    meta = save_book(
+        "# 夜雨集\n\n## 第一章 夜雨\n\n夜雨敲窗。\n".encode(),
+        "夜雨集.md",
+        ip_id="demo-reader",
+        rights_kind="public_domain",
+        rights_source="公版",
+    )
+    book_dir = Path(meta["book_dir"])
+    cover = book_dir / "cover.jpg"
+    assert cover.is_file()
+    data = cover.read_bytes()
+    assert data.startswith(b"\xff\xd8\xff")
+    from PIL import Image
+
+    with Image.open(cover) as img:
+        assert img.size == (1200, 1600)
+
+
+def test_validate_book_chapters_flags_suspicious_structure():
+    from app.services.book_import import BookChapter, validate_book_chapters
+
+    chapters = [
+        BookChapter("序言", "甲" * 500),
+        BookChapter("序言", "乙" * 500),
+        BookChapter("第15章", "丙" * 500),
+        BookChapter("第一章 开始", "丁" * 500),
+        BookChapter("第二章 继续", "戊" * 20001),
+        BookChapter("第三章 结束", "短"),
+    ]
+    issues = validate_book_chapters(chapters)
+    codes = {(issue["index"], issue["code"]) for issue in issues}
+    assert (2, "duplicate_title") in codes
+    assert (3, "numbering_inconsistent") in codes
+    assert (5, "too_long") in codes
+    assert (6, "too_short") in codes
+    assert all(issue["message"] for issue in issues)
+    assert all(issue["severity"] in {"warning", "high"} for issue in issues)
+
+
+def test_validate_book_chapters_flags_single_long_chapter():
+    from app.services.book_import import BookChapter, validate_book_chapters
+
+    issues = validate_book_chapters([BookChapter("整本", "长" * 20001)])
+    codes = {issue["code"] for issue in issues}
+    assert "single_chapter" in codes
+
+
+def _duplicate_title_markdown_book() -> bytes:
+    body = "甲" * 200
+    return (
+        f"# 风险书\n\n## 序言\n\n{body}\n\n"
+        f"## 序言\n\n{body}\n\n## 第一章 开始\n\n{body}\n"
+    ).encode()
+
+
+def _epub_duplicate_title_book() -> bytes:
+    body = "重复正文。" * 40
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?>'
+            '<container version="1.0" '
+            'xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="content.opf" '
+            'media-type="application/oebps-package+xml"/></rootfiles></container>',
+        )
+        zf.writestr(
+            "content.opf",
+            '<?xml version="1.0"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            "<dc:title>重复标题之书</dc:title></metadata>"
+            '<manifest>'
+            '<item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>'
+            "</manifest>"
+            '<spine><itemref idref="c1"/><itemref idref="c2"/></spine>'
+            "</package>",
+        )
+        zf.writestr(
+            "c1.xhtml",
+            f"<html><body><h1>重复标题</h1><p>{body}</p></body></html>",
+        )
+        zf.writestr(
+            "c2.xhtml",
+            f"<html><body><h1>重复标题</h1><p>{body}</p></body></html>",
+        )
+    return buf.getvalue()
+
+
+def test_import_blocks_auto_enqueue_on_high_quality_issues(tmp_path, monkeypatch):
+    import app.main as main_mod
+    from app.services import book_import
+    from app.store import episode_store
+
+    monkeypatch.setattr(episode_store, "DB_PATH", tmp_path / "episodes.db")
+    monkeypatch.setattr("app.config.UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main_mod, "start_worker", lambda: None)
+    monkeypatch.setattr(main_mod, "stop_worker", lambda **kw: None)
+
+    with TestClient(main_mod.app) as client:
+        res = client.post(
+            "/api/books/import",
+            data={
+                "ip_id": "demo-reader",
+                "rights_kind": "original",
+                "rights_source": "自撰",
+                "enqueue": "true",
+                "tts_provider": "mock",
+            },
+            files={
+                "file": (
+                    "风险书.md",
+                    _duplicate_title_markdown_book(),
+                    "text/markdown",
+                )
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        book_id = body["book_id"]
+        assert body["quality_blocked"] is True
+        assert body["enqueue_skipped"] == "quality_blocked"
+        assert body["queued_count"] == 0
+        assert body["jobs"]["queued"] == 0
+        assert any(
+            issue["code"] == "duplicate_title"
+            for issue in body["quality_issues"]
+        )
+
+        fill = book_import.fill_incomplete_book(
+            ip_id="demo-reader", book_id=book_id
+        )
+        assert fill.get("blocked_by_quality") is True
+        assert fill["queued_count"] == 0
+
+        again = client.post(
+            f"/api/books/demo-reader/{book_id}/enqueue",
+            json={"tts_provider": "mock"},
+        )
+        assert again.status_code == 200, again.text
+        assert again.json()["queued_count"] == 3
+        detail = client.get(f"/api/books/demo-reader/{book_id}").json()
+        assert detail["quality_blocked"] is False
+        assert detail["quality_issue_count"] >= 1
+
+
+def test_upload_epub_with_quality_issues_skips_auto_enqueue(tmp_path, monkeypatch):
+    import app.main as main_mod
+    from app.store import episode_store
+
+    monkeypatch.setattr(episode_store, "DB_PATH", tmp_path / "episodes.db")
+    monkeypatch.setattr("app.config.UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main_mod, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(main_mod, "start_worker", lambda: None)
+    monkeypatch.setattr(main_mod, "stop_worker", lambda **kw: None)
+
+    with TestClient(main_mod.app) as client:
+        res = client.post(
+            "/api/uploads",
+            data={
+                "ip_id": "demo-reader",
+                "default_rights_kind": "public_domain",
+                "default_rights_source": "公版",
+                "enqueue": "true",
+                "tts_provider": "mock",
+            },
+            files={
+                "files": (
+                    "risk.epub",
+                    _epub_duplicate_title_book(),
+                    "application/epub+zip",
+                )
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        saved = body["saved"][0]
+        assert saved["quality_blocked"] is True
+        assert saved["queued_count"] == 0
+        assert saved["enqueue_skipped"] == "quality_blocked"
+        assert any(
+            issue["code"] == "duplicate_title"
+            for issue in saved["quality_issues"]
+        )
+        assert "暂缓自动入队" in body["message"]
+        jobs = client.get(f"/api/jobs?book_id={saved['book_id']}").json()["jobs"]
+        assert jobs == []

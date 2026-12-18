@@ -11,6 +11,7 @@ from pathlib import Path
 
 from app.config import (
     FFMPEG_TIMEOUT_SECONDS,
+    TTS_ADAPTIVE_CONCURRENCY,
     TTS_BREATH_ASSET,
     TTS_BREATH_ENABLED,
     TTS_BREATH_EVERY_N,
@@ -20,12 +21,18 @@ from app.config import (
     TTS_PROVIDER,
     TTS_RATE,
     TTS_SEGMENT_CHUNK_CHARS,
-    TTS_SEGMENT_CONCURRENCY,
     TTS_SEGMENT_PAUSE_SPLIT_MS,
     TTS_VOICE,
 )
+from app.services import tts_cache
 from app.services.breath import default_breath_path, ensure_breath_asset
 from app.services.prosody import ProsodySegment, is_speakable, parse_prosody_segments
+from app.services.tts_concurrency import (
+    AdaptiveConcurrency,
+    concurrency_bounds,
+    recommended_limit,
+    remember_limit,
+)
 from app.services.tts_providers import (
     SynthesizeRequest,
     resolve_provider_chain,
@@ -198,6 +205,28 @@ async def _synthesize_with_provider(
             len(segments),
         )
 
+    def _cache_key(idx: int, seg_text: str) -> str:
+        if not tts_cache.enabled():
+            return ""
+        effective_voice = voice
+        if eng.name == "qwen" and hasattr(eng, "resolve_voice"):
+            try:
+                effective_voice = eng.resolve_voice(voice)
+            except Exception:  # noqa: BLE001 — 仅用于缓存键，失败沿用原值
+                effective_voice = voice
+        return tts_cache.build_cache_key(
+            provider=eng.name,
+            text=seg_text,
+            voice=effective_voice,
+            rate=rate,
+            pitch=pitch,
+            instruct=instruct,
+            voice_ref=voice_ref,
+            index=idx,
+            jitter=jitter,
+            options=tts_cache.provider_cache_options(eng.name),
+        )
+
     async def _one(idx: int, seg_text: str, dest: Path) -> Path:
         return await eng.synthesize(
             SynthesizeRequest(
@@ -213,9 +242,22 @@ async def _synthesize_with_provider(
             )
         )
 
-    # 无额外静音且仅一段
+    # 无额外静音且仅一段：同样走缓存，避免重试/微调重复请求
     if len(segments) == 1 and segments[0].pause_after_ms <= 0:
-        return await _one(0, segments[0].text, out_path)
+        seg_text = segments[0].text
+        key = _cache_key(0, seg_text)
+        use_cache = bool(key) and out_path.suffix.lower() == ".mp3"
+        if use_cache and await asyncio.to_thread(tts_cache.restore, key, out_path):
+            logger.info(
+                "tts cache hit %s provider=%s single",
+                out_path,
+                eng.name,
+            )
+            return out_path
+        written = await _one(0, seg_text, out_path)
+        if key and Path(written).suffix.lower() == ".mp3" and Path(written).is_file():
+            await asyncio.to_thread(tts_cache.store, key, Path(written))
+        return written
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -237,16 +279,38 @@ async def _synthesize_with_provider(
 
     with tempfile.TemporaryDirectory(prefix="vip-tts-") as tmp:
         tmp_dir = Path(tmp)
-        sync_limit = asyncio.Semaphore(TTS_SEGMENT_CONCURRENCY)
+        initial_limit, minimum_limit, maximum_limit = concurrency_bounds()
+        limiter = AdaptiveConcurrency(
+            initial=recommended_limit(eng.name),
+            minimum=minimum_limit,
+            maximum=maximum_limit,
+            adaptive=bool(TTS_ADAPTIVE_CONCURRENCY),
+            on_change=lambda value, name=eng.name: remember_limit(name, value),
+        )
+        cache_hits = 0
+        cache_stores = 0
 
         async def _render_audio(idx: int, seg_text: str) -> tuple[int, Path]:
-            async with sync_limit:
-                part = tmp_dir / f"part-{idx:03d}.mp3"
+            nonlocal cache_hits, cache_stores
+            part = tmp_dir / f"part-{idx:03d}.mp3"
+            key = _cache_key(idx, seg_text)
+            if key and await asyncio.to_thread(tts_cache.restore, key, part):
+                cache_hits += 1
+                return idx, part
+            async with limiter.slot():
+                # 进入并发槽后复核一次，避免同段重复请求
+                if key and await asyncio.to_thread(tts_cache.restore, key, part):
+                    cache_hits += 1
+                    return idx, part
                 written = await _one(idx, seg_text, part)
                 # provider 可能写出 .wav；统一成可 concat 的 mp3
                 final_part = await asyncio.to_thread(
                     _ensure_mp3, ffmpeg, written, part
                 )
+                if key and await asyncio.to_thread(
+                    tts_cache.store, key, final_part
+                ):
+                    cache_stores += 1
                 return idx, final_part
 
         pause_plan: dict[int, tuple[Path, int, bool]] = {}
@@ -310,10 +374,14 @@ async def _synthesize_with_provider(
         final = out_path if out_path.suffix.lower() == ".mp3" else out_path.with_suffix(".mp3")
         _ffmpeg_concat(ffmpeg, pieces, final)
         logger.info(
-            "tts saved %s provider=%s segments=%s",
+            "tts saved %s provider=%s segments=%s concurrency=%s/%s cache_hit=%s cache_store=%s",
             final,
             eng.name,
             len(segments),
+            limiter.limit,
+            initial_limit,
+            cache_hits,
+            cache_stores,
         )
         return final
 

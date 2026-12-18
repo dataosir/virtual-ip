@@ -153,6 +153,38 @@ TTS_PAUSE_DISCLOSURE_MS = int(os.getenv("TTS_PAUSE_DISCLOSURE_MS", "550"))
 TTS_SEGMENT_CHUNK_CHARS = max(120, min(2000, int(os.getenv("TTS_SEGMENT_CHUNK_CHARS", "560"))))
 TTS_SEGMENT_PAUSE_SPLIT_MS = max(0, int(os.getenv("TTS_SEGMENT_PAUSE_SPLIT_MS", "550")))
 TTS_SEGMENT_CONCURRENCY = max(1, min(16, int(os.getenv("TTS_SEGMENT_CONCURRENCY", "3"))))
+# 自适应并发：成功且不慢时逐步加一，失败时减半，范围限制在 [MIN, MAX]
+TTS_SEGMENT_CONCURRENCY_MIN = max(
+    1, min(TTS_SEGMENT_CONCURRENCY, int(os.getenv("TTS_SEGMENT_CONCURRENCY_MIN", "1")))
+)
+TTS_SEGMENT_CONCURRENCY_MAX = max(
+    TTS_SEGMENT_CONCURRENCY,
+    min(16, int(os.getenv("TTS_SEGMENT_CONCURRENCY_MAX", "8"))),
+)
+TTS_ADAPTIVE_CONCURRENCY = os.getenv("TTS_ADAPTIVE_CONCURRENCY", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+
+# 分段音频缓存：跨重试/微调/重新解析复用已合成片段（key 含引擎、音色与文本）
+TTS_CACHE_ENABLED = os.getenv("TTS_CACHE_ENABLED", "true").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+_tts_cache_dir_env = (os.getenv("TTS_CACHE_DIR") or "").strip()
+if _tts_cache_dir_env:
+    _tts_cache_dir = Path(_tts_cache_dir_env)
+    TTS_CACHE_DIR = (
+        _tts_cache_dir if _tts_cache_dir.is_absolute() else BASE_DIR / _tts_cache_dir
+    )
+else:
+    TTS_CACHE_DIR = DATA_DIR / "tts_cache"
+TTS_CACHE_MAX_MB = max(0, int(os.getenv("TTS_CACHE_MAX_MB", "2048")))
+TTS_CACHE_TTL_DAYS = max(0, int(os.getenv("TTS_CACHE_TTL_DAYS", "30")))
 
 # 气口混音（自有合成 breath，非声纹；需 ffmpeg）
 TTS_BREATH_ENABLED = os.getenv("TTS_BREATH_ENABLED", "true").lower() in {

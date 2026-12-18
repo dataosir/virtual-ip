@@ -133,7 +133,10 @@ from app.services.book_import import (
     infer_book_id,
     list_books,
     load_book,
+    preview_reparse,
+    quality_issues_block,
     recheck_and_retry_book,
+    reparse_book,
     save_book,
     save_cover,
     split_book_bytes,
@@ -241,6 +244,10 @@ def _body_limit_for_path(path: str) -> int:
     if path == "/api/uploads":
         return max(1024 * 1024, MAX_UPLOAD_TOTAL_BYTES + 8 * 1024 * 1024)
     if path in {"/api/books/import", "/api/books/split-preview"}:
+        return MAX_BOOK_BYTES + 2 * 1024 * 1024
+    if path.startswith("/api/books/") and path.endswith("/reparse/preview"):
+        return MAX_BOOK_BYTES + 2 * 1024 * 1024
+    if path.startswith("/api/books/") and path.endswith("/reparse"):
         return MAX_BOOK_BYTES + 2 * 1024 * 1024
     if path.startswith("/api/books/") and path.endswith("/cover"):
         return app_config.MAX_BOOK_COVER_BYTES + 2 * 1024 * 1024
@@ -1121,6 +1128,9 @@ async def upload_manuscripts(
                     "book_id": meta["book_id"],
                     "chapter_count": meta["chapter_count"],
                     "book_dir": meta["book_dir"],
+                    "quality_issues": meta.get("quality_issues") or [],
+                    "quality_issue_count": int(meta.get("quality_issue_count") or 0),
+                    "quality_blocked": bool(meta.get("quality_blocked")),
                     "chapters": [
                         {
                             "episode_id": ch["episode_id"],
@@ -1185,6 +1195,17 @@ async def upload_manuscripts(
     if enqueue and book_metas:
         saved_books = [s for s in saved if s.get("format") == "epub"]
         for meta, saved_book in zip(book_metas, saved_books, strict=True):
+            issue_count = int(meta.get("quality_issue_count") or 0)
+            if meta.get("quality_blocked"):
+                saved_book["queued_count"] = 0
+                saved_book["skipped_count"] = meta["chapter_count"]
+                saved_book["enqueue_skipped"] = "quality_blocked"
+                message += (
+                    f"；《{meta['title']}》自动拆 {meta['chapter_count']} 章，"
+                    f"发现 {issue_count} 条导入质量提示，已暂缓自动入队，"
+                    "请在书籍管理中检查章节后再生成"
+                )
+                continue
             book_batch = enqueue_book(
                 ip_id=ip_id,
                 book_id=meta["book_id"],
@@ -1200,6 +1221,8 @@ async def upload_manuscripts(
                 f"；《{meta['title']}》自动拆 {meta['chapter_count']} 章，"
                 f"入队 {book_batch['queued_count']}，跳过 {book_batch['skipped_count']}"
             )
+            if issue_count:
+                message += f"（有 {issue_count} 条导入质量提示，请在书籍管理中确认）"
 
     return UploadResponse(ok=True, ip_id=ip_id, saved=saved, message=message)
 
@@ -1518,6 +1541,9 @@ async def books_split_preview(file: UploadFile = File(...)) -> dict:
         "source_format": parsed.source_format,
         "chapter_count": len(chapters),
         "chapters": chapters,
+        "quality_issues": parsed.quality_issues,
+        "quality_issue_count": len(parsed.quality_issues),
+        "quality_blocked": quality_issues_block(parsed.quality_issues),
     }
 
 
@@ -1556,7 +1582,10 @@ async def books_import(
 
     queued: list[dict] = []
     skipped: list[dict] = []
-    if enqueue:
+    enqueue_skipped = ""
+    if enqueue and meta.get("quality_blocked"):
+        enqueue_skipped = "quality_blocked"
+    elif enqueue:
         try:
             batch = enqueue_book(
                 ip_id=ip_id,
@@ -1582,6 +1611,7 @@ async def books_import(
         "skipped": skipped,
         "queued_count": len(queued),
         "skipped_count": len(skipped),
+        "enqueue_skipped": enqueue_skipped,
     }
 
 
@@ -1697,6 +1727,80 @@ def books_detail(ip_id: str, book_id: str) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BookImportError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/books/{ip_id}/{book_id}/reparse/preview")
+async def books_reparse_preview(
+    ip_id: str,
+    book_id: str,
+    file: UploadFile | None = File(default=None),
+) -> dict:
+    """页面内重新解析预览：默认读取已保存源文件，也可上传新源文件试拆章。"""
+    data: bytes | None = None
+    filename: str | None = None
+    if file is not None:
+        data = await file.read(MAX_BOOK_BYTES + 1)
+        if len(data) > MAX_BOOK_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+            )
+        filename = file.filename or "book.txt"
+    try:
+        return preview_reparse(
+            ip_id, book_id, data=data, filename=filename
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/books/{ip_id}/{book_id}/reparse")
+async def books_reparse(
+    ip_id: str,
+    book_id: str,
+    file: UploadFile | None = File(default=None),
+    title: str | None = Form(default=None),
+    enqueue: bool = Form(default=False),
+    tts_provider: str | None = Form(default=None),
+    ambient: str | None = Form(default=None),
+    voice_id: str | None = Form(default=None),
+    reading_style: str | None = Form(default=None),
+    force: bool = Form(default=False),
+) -> dict:
+    """页面内重新解析并替换章节结构（原目录先备份；正文未变章节保留音频）。"""
+    data: bytes | None = None
+    filename: str | None = None
+    if file is not None:
+        data = await file.read(MAX_BOOK_BYTES + 1)
+        if len(data) > MAX_BOOK_BYTES:
+            raise HTTPException(
+                status_code=400,
+                detail=f"整本文件不能超过 {MAX_BOOK_BYTES // (1024 * 1024)} MB",
+            )
+        filename = file.filename or "book.txt"
+    try:
+        result = reparse_book(
+            ip_id,
+            book_id,
+            data=data,
+            filename=filename,
+            title=title,
+            enqueue=enqueue,
+            tts_provider=tts_provider,
+            ambient=_ambient_arg(ambient),
+            voice_id=voice_id,
+            reading_style=reading_style,
+            force=force,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BookBusyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BookImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**result, "book": book_detail(ip_id, book_id)}
 
 
 @app.get("/api/books/{ip_id}/{book_id}/chapters/{episode_id}")

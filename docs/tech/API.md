@@ -29,6 +29,8 @@
 | `GET` | `/api/books/{ip_id}/{book_id}` | 书籍详情：章节 + 每章任务状态/音频路径（自动校对磁盘音频与任务状态） |
 | `POST` | `/api/books/{ip_id}/{book_id}/enqueue` | 重新/补入队（默认跳过已有音频与排队中任务） |
 | `POST` | `/api/books/{ip_id}/{book_id}/retry-failed` | 复查并仅重试确实无音频的失败章节，自动保留 `book_id`/`trace_id` 关联 |
+| `POST` | `/api/books/{ip_id}/{book_id}/reparse/preview` | 重新解析预览（不落盘）：默认读取已保存源文件；可 multipart 上传新 `file` 试拆章，返回章节摘要与质量提示 |
+| `POST` | `/api/books/{ip_id}/{book_id}/reparse` | 应用重新解析：先备份原书目录，再重建章节结构（正文未变章节保留 `episode_id`/音频/任务）；可上传新源文件、可选 `enqueue=true` 自动补音频；有活动任务返回 `409`，质量阻断时 `enqueue_skipped="quality_blocked"` |
 | `GET` | `/api/books/{ip_id}/{book_id}/chapters/{episode_id}` | 读取单章正文（不含 frontmatter），用于书籍管理页微调内容 |
 | `PUT` | `/api/books/{ip_id}/{book_id}/chapters/{episode_id}` | 替换单章正文并保留 frontmatter/权利信息（JSON：`content`）；该章有排队/运行中任务时返回 `409` |
 | `PATCH` | `/api/books/{ip_id}/{book_id}` | 修改书籍名称、章节名称与章节顺序（JSON：`title` 可选，`chapters[].episode_id` 与 `chapters[].title` 按新顺序传全量；不改变章节 ID/音频关联） |
@@ -73,6 +75,18 @@
 - Markdown：按重复出现的标题层级切分
 - TXT：按「第X章/回/卷/节/篇」「Chapter N」「序章/前言/楔子/尾声…」等标题行切分；无章节标题则整本作为单章
 
+导入质量校验（`/api/books/split-preview`、`/api/books/import`、`/api/uploads` 与书籍详情/列表均返回 `quality_issues`、`quality_issue_count`、`quality_blocked`）：
+
+| code | 级别 | 触发条件 |
+| --- | --- | --- |
+| `too_short` | warning | 章节正文 < 120 字（疑似标题页/误拆片段） |
+| `too_long` | high | 章节正文 > `max(20000, 全书中位数 × 8)` 字（疑似漏拆或混入索引/附录） |
+| `duplicate_title` | high | 归一化标题与前面章节重复 |
+| `numbering_inconsistent` | high | 同时存在中文数字/阿拉伯数字「第X章」且数量不一致（指出少数派章节） |
+| `single_chapter` | high | 全书仅 1 章且正文 > 20000 字（疑似未识别章节标题） |
+
+每条提示结构：`{index, title, chars, code, severity, message}`（已保存书籍的章节会附带 `episode_id`）。存在 `high` 级别问题时 `quality_blocked=true`：上传/导入即使 `enqueue=true` 也会跳过自动入队并返回 `enqueue_skipped="quality_blocked"`，后台巡检补全 `fill_incomplete_book` 同样跳过；书籍仍会落盘并可在管理页检查/修改章节。用户确认后手动调用 `/api/books/{ip_id}/{book_id}/enqueue`（或前端「生成/补全」操作）会清除该阻断标记并重新按正常流程入队。
+
 ```bash
 # 先预览拆章
 curl -X POST http://127.0.0.1:8091/api/books/split-preview \
@@ -90,9 +104,25 @@ curl http://127.0.0.1:8091/api/books/demo-reader/<book_id>
 curl -OJ http://127.0.0.1:8091/api/books/demo-reader/<book_id>/export.zip
 ```
 
-返回包含 `book_id` / `chapters`（每章 `episode_id`、`status`、`job_id`、`audio_path`）/ `jobs`（`queued`/`running`/`succeeded`/`failed`/`pending`）/ `queued_count` / `skipped_count`。  
-`rights_kind` 仅接受 `original` / `public_domain` / `licensed`；章节文稿落在 `data/uploads/books/<ip>/<book_id>/`。  
+返回包含 `book_id` / `chapters`（每章 `episode_id`、`status`、`job_id`、`audio_path`）/ `jobs`（`queued`/`running`/`succeeded`/`failed`/`pending`）/ `queued_count` / `skipped_count` / `quality_issue_count` / `quality_blocked` / `enqueue_skipped`（被质量闸门拦截时为 `quality_blocked`）。  
+`rights_kind` 仅接受 `original` / `public_domain` / `licensed`；章节文稿落在 `data/uploads/books/<ip>/<book_id>/`，同时保存原始上传文件为 `source.<原后缀>`（`book.json` 记录 `source_file`/`source_size`），供页面内重新解析直接复用。旧版本未保存源文件的书籍在重新解析时需上传原始文档。  
 可用 `GET /api/episodes/{ip_id}/{episode_id}/audio` 逐章试听；相同章节重复入队会跳过 `audio_exists` 或 `job_pending`。
+
+页面内重新解析（书籍管理页「重新解析」）：
+
+```bash
+# 沿用已保存源文件预览拆章结果（也可追加 -F file=@新版.md 试拆上传文件）
+curl -X POST http://127.0.0.1:8091/api/books/demo-reader/<book_id>/reparse/preview
+
+# 应用重新解析并自动为缺失/变更章节入队音频
+curl -X POST http://127.0.0.1:8091/api/books/demo-reader/<book_id>/reparse \
+  -F file=@修正版.md -F enqueue=true -F ambient=rain
+```
+
+- 应用前必须无 `queued`/`running` 任务，否则返回 `409`。
+- 应用前整个书目录备份到 `UPLOAD_DIR/reparse-backups/<ip>/<book_id>/<时间戳>/`（含 `book.json`、章节、源文件与封面）。
+- 按正文匹配旧章节（同正文优先匹配同标题）：匹配到的章节保留原 `episode_id`、文稿路径、音频与任务记录，仅更新标题/frontmatter 与正文；未匹配的旧章节文稿及任务记录会清理（旧音频导出目录保留不删除，避免误删历史文件）；新增/变更章节生成唯一新 `episode_id`。
+- 返回字段：`chapter_count` / `preserved_chapters` / `new_chapters` / `removed_chapters` / `removed_manuscripts` / `removed_jobs` / `backup_dir` / `source_filename` / `source_from_upload` / 质量字段 / `enqueue_skipped` / `queued` / `skipped` / `book`；上传新源文件时同步更新 `source<后缀>` 与书名（未显式传 `title` 且沿用已保存源文件时保留当前自定义书名）。
 
 状态校对：读取书籍详情 / 列表时会核对磁盘音频与任务记录——成功但音频缺失的任务降级为失败；存在音频但任务仍失败的记录自动修复为成功并补上 `audio_path`；遗漏 `book_id` 的历史任务自动补关联。`retry-failed` 只入队校对后仍失败的章节：
 
@@ -132,8 +162,9 @@ curl -OJ "http://127.0.0.1:8091/api/audio/merged.mp3?ip_id=demo-reader&book_id=<
 默认给新合成音频叠加极轻的程序合成环境音（非第三方录音，无版权素材），保证朗读人声始终为主：
 
 - `ambient` 可选 `rain`（细雨，默认）/ `heavy_rain`（大雨）/ `wind`（微风）/ `ocean`（海浪）/ `stream`（溪流）/ `fire`（篝火）/ `white`（白噪音）/ `off`（关闭）；均由 ffmpeg 程序合成、无第三方录音；支持 `POST /api/compose`、`/api/preview`、`/api/jobs/produce`、`/api/jobs/produce-batch`、整本导入/上传（form 字段）与书籍入队/重试接口。非法值返回 **400**。
-- 混音经 ffmpeg `anoisesrc` + 低通/高通程序生成，音量默认 `0.06`（硬上限 `0.12`），并经过 sidechaincompress 旁链闪避：人声响起时环境音自动再压低，不会抢过人声。
+- 混音经 ffmpeg `anoisesrc` + 低通/高通程序生成，各音源先做响度校准；音量默认 `0.06`（硬上限 `0.12`），并经过轻度 sidechaincompress 旁链闪避：人声响起时环境音略压低，但不会被压没，停顿处可听到底噪且不抢人声。
 - 环境音仅在 ffmpeg/混音成功时叠加；失败会自动保留纯人声，不阻断合成。可用 `TTS_AMBIENT_ENABLED=false` 整体关闭。
+- 验证是否生效：导出目录同时保留纯人声 `raw.mp3` 与终稿 `<章节>.mp3`；对含停顿的片段分别跑 `ffmpeg -ss <起点> -t <时长> -i <文件> -af volumedetect -f null -`，终稿在停顿段的 `mean_volume` 应明显高于 `raw.mp3`（新混音默认约 -32dB，旧逻辑约 -51dB）。
 
 ### Compose（粘贴文本）
 

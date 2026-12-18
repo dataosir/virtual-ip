@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
+import logging
 import posixpath
 import re
 import shutil
@@ -11,6 +13,8 @@ import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from statistics import median
+from urllib.parse import unquote
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -25,8 +29,15 @@ from app.security import (
     validate_ip_id,
 )
 from app.services.batch import enqueue_batch, expected_audio_exists
+from app.services.book_cover import (
+    cover_filename_for,
+    generate_template_cover,
+    normalize_cover_image,
+)
 from app.services.fs_utils import atomic_write_bytes, atomic_write_text
 from app.store import job_store
+
+logger = logging.getLogger(__name__)
 
 MAX_BOOK_BYTES = 30 * 1024 * 1024
 _MAX_CHAPTERS = 2000
@@ -84,6 +95,7 @@ class ParsedBook:
     title: str
     source_format: str
     chapters: list[BookChapter] = field(default_factory=list)
+    quality_issues: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _decode_text(data: bytes) -> str:
@@ -297,11 +309,450 @@ def _html_to_markdown(html_text: str) -> str:
 def _html_title(html_text: str) -> str:
     m = re.search(r"<h[1-3][^>]*>(.*?)</h[1-3]>", html_text, re.IGNORECASE | re.DOTALL)
     if not m:
-        m = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
+        return ""
+    text = re.sub(r"<[^>]+>", " ", m.group(1))
+    return " ".join(text.split())[:80]
+
+
+def _html_head_title(html_text: str) -> str:
+    m = re.search(r"<title[^>]*>(.*?)</title>", html_text, re.IGNORECASE | re.DOTALL)
     if not m:
         return ""
     text = re.sub(r"<[^>]+>", " ", m.group(1))
     return " ".join(text.split())[:80]
+
+
+def _norm_heading(text: str) -> str:
+    value = re.sub(r"^#+\s*", "", (text or "").strip())
+    return re.sub(r"\s+", "", value).lower()
+
+
+def _plain_line_title(line: str) -> str:
+    text = " ".join((line or "").split())
+    if not text or len(text) > 80:
+        return ""
+    if text[-1] in "。！？；.!?;":
+        return ""
+    if len(text) > 40 and not _is_plain_heading(text):
+        return ""
+    return text
+
+
+def _epub_resolve_href(
+    opf_dir: str, href: str, names: set[str]
+) -> tuple[str, str]:
+    raw = (href or "").strip()
+    fragment = ""
+    if "#" in raw:
+        raw, fragment = raw.split("#", 1)
+    candidates = [raw]
+    decoded = unquote(raw)
+    if decoded != raw:
+        candidates.append(decoded)
+    for candidate in candidates:
+        if not candidate:
+            continue
+        target = posixpath.normpath(
+            posixpath.join(opf_dir, candidate) if opf_dir else candidate
+        )
+        if target == ".." or target.startswith("../") or target not in names:
+            continue
+        return target, fragment
+    return "", fragment
+
+
+class _NavLinksParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []
+        self._nav_depth = 0
+        self._href = ""
+        self._buf: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        tag = tag.lower()
+        if tag == "nav":
+            self._nav_depth += 1
+        elif tag == "a" and self._nav_depth:
+            attrs_map = {k.lower(): (v or "") for k, v in attrs}
+            self._href = attrs_map.get("href", "").strip()
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._nav_depth and self._href:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag == "a" and self._nav_depth and self._href:
+            text = " ".join("".join(self._buf).split())
+            if text:
+                self.links.append((self._href, text))
+            self._href = ""
+            self._buf = []
+        elif tag == "nav":
+            self._nav_depth = max(0, self._nav_depth - 1)
+
+
+class _LinkDensityParser(HTMLParser):
+    _SKIP: ClassVar[frozenset[str]] = frozenset(
+        {"script", "style", "head", "noscript"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.total_chars = 0
+        self.link_chars = 0
+        self.internal_links = 0
+        self._skip = 0
+        self._link_depth = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP:
+            self._skip += 1
+            return
+        if self._skip:
+            return
+        if tag == "a":
+            href = ""
+            for key, value in attrs:
+                if key.lower() == "href":
+                    href = (value or "").strip()
+                    break
+            if href and not href.lower().startswith(
+                ("http://", "https://", "mailto:")
+            ):
+                self.internal_links += 1
+                self._link_depth += 1
+
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        return
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in self._SKIP:
+            self._skip = max(0, self._skip - 1)
+            return
+        if self._skip:
+            return
+        if tag == "a" and self._link_depth > 0:
+            self._link_depth -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._skip:
+            return
+        chars = len("".join(data.split()))
+        self.total_chars += chars
+        if self._link_depth:
+            self.link_chars += chars
+
+
+_TOC_TITLE_ALIASES = frozenset(
+    {"目录", "总目录", "目次", "tableofcontents", "contents", "toc", "content"}
+)
+
+
+def _is_toc_title(text: str) -> bool:
+    norm = _norm_heading(text)
+    return norm in _TOC_TITLE_ALIASES
+
+
+_QUALITY_SHORT_CHARS = 120
+_QUALITY_LONG_MIN_CHARS = 20000
+_QUALITY_LONG_MEDIAN_RATIO = 8
+_CHAPTER_ORDINAL_RE = re.compile(
+    r"^第\s*([0-9０-９]+|[零〇一二三四五六七八九十百千万亿两]+)\s*章"
+)
+_CN_NUMERAL_RE = re.compile(r"^[零〇一二三四五六七八九十百千万亿两]+$")
+_ARABIC_NUMERAL_RE = re.compile(r"^[0-9０-９]+$")
+
+
+def _quality_record(item: Any, index: int) -> dict[str, Any]:
+    if isinstance(item, BookChapter):
+        return {
+            "index": index,
+            "title": item.title.strip(),
+            "chars": len(item.body),
+        }
+    if isinstance(item, dict):
+        title = str(item.get("title") or "").strip()
+        raw_chars = item.get("chars")
+        if raw_chars is not None:
+            try:
+                chars = max(0, int(raw_chars))
+            except (TypeError, ValueError):
+                chars = 0
+        else:
+            chars = len(str(item.get("body") or ""))
+        record: dict[str, Any] = {"index": index, "title": title, "chars": chars}
+        episode_id = str(item.get("episode_id") or "").strip()
+        if episode_id:
+            record["episode_id"] = episode_id
+        return record
+    return {"index": index, "title": "", "chars": 0}
+
+
+def validate_book_chapters(chapters: list[Any]) -> list[dict[str, Any]]:
+    """检查拆章结果中的可疑结构，返回供人工确认的质量提示（不阻断导入）。"""
+    records = [
+        _quality_record(item, index)
+        for index, item in enumerate(chapters, start=1)
+    ]
+    if not records:
+        return []
+    lengths = [int(rec["chars"]) for rec in records]
+    med = max(1, int(median(lengths)))
+    long_limit = max(
+        _QUALITY_LONG_MIN_CHARS, int(med * _QUALITY_LONG_MEDIAN_RATIO)
+    )
+    issues: list[dict[str, Any]] = []
+
+    def add(rec: dict[str, Any], code: str, severity: str, message: str) -> None:
+        issue = {
+            "index": rec["index"],
+            "title": rec["title"],
+            "chars": rec["chars"],
+            "code": code,
+            "severity": severity,
+            "message": message,
+        }
+        if rec.get("episode_id"):
+            issue["episode_id"] = rec["episode_id"]
+        issues.append(issue)
+
+    seen_titles: dict[str, int] = {}
+    cn_titles: list[dict[str, Any]] = []
+    arabic_titles: list[dict[str, Any]] = []
+    for rec in records:
+        title = rec["title"]
+        chars = int(rec["chars"])
+        if chars < _QUALITY_SHORT_CHARS:
+            add(
+                rec,
+                "too_short",
+                "warning",
+                f"正文仅 {chars} 字，可能是标题页或误拆片段，请确认是否需要保留",
+            )
+        if chars > long_limit:
+            add(
+                rec,
+                "too_long",
+                "high",
+                f"正文 {chars} 字，明显长于全书章节中位数（{med} 字），"
+                "可能漏拆或混入索引/附录",
+            )
+        norm = _norm_heading(title)
+        if norm:
+            first_index = seen_titles.get(norm)
+            if first_index is not None:
+                add(
+                    rec,
+                    "duplicate_title",
+                    "high",
+                    f"标题与第 {first_index} 章重复，请确认是否漏拆或命名异常",
+                )
+            else:
+                seen_titles[norm] = rec["index"]
+        match = _CHAPTER_ORDINAL_RE.match(title)
+        if match:
+            numeral = match.group(1)
+            if _ARABIC_NUMERAL_RE.match(numeral):
+                arabic_titles.append(rec)
+            elif _CN_NUMERAL_RE.match(numeral):
+                cn_titles.append(rec)
+
+    if cn_titles and arabic_titles and len(cn_titles) != len(arabic_titles):
+        minority = arabic_titles if len(arabic_titles) < len(cn_titles) else cn_titles
+        message = (
+            "章号使用阿拉伯数字，与全书多数中文数字章号格式不一致，可能漏拆或标题异常"
+            if minority is arabic_titles
+            else "章号使用中文数字，与全书多数阿拉伯数字章号格式不一致，可能漏拆或标题异常"
+        )
+        for rec in minority:
+            add(rec, "numbering_inconsistent", "high", message)
+
+    if len(records) == 1 and int(records[0]["chars"]) > _QUALITY_LONG_MIN_CHARS:
+        add(
+            records[0],
+            "single_chapter",
+            "high",
+            f"全书仅解析到 1 章且正文 {records[0]['chars']} 字，可能未识别章节标题",
+        )
+
+    issues.sort(key=lambda item: (int(item.get("index") or 0), str(item.get("code") or "")))
+    return issues
+
+
+def quality_issues_block(issues: list[dict[str, Any]]) -> bool:
+    return any(str(item.get("severity") or "") == "high" for item in issues)
+
+
+def _looks_like_toc_document(
+    html_text: str, md: str, declared_title: str = ""
+) -> bool:
+    first_line = next((ln.strip() for ln in md.splitlines() if ln.strip()), "")
+    if _is_toc_title(declared_title) or _is_toc_title(first_line):
+        return True
+    parser = _LinkDensityParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+    except Exception:
+        return False
+    return (
+        parser.internal_links >= 4
+        and parser.total_chars > 0
+        and parser.link_chars / parser.total_chars >= 0.5
+    )
+
+
+def _epub_toc_titles(
+    zf: zipfile.ZipFile,
+    names: set[str],
+    opf: ET.Element,
+    opf_dir: str,
+    manifest_items: list[tuple[str, str, str, str]],
+    ns: dict[str, str],
+) -> tuple[dict[str, str], set[str]]:
+    titles: dict[str, str] = {}
+    nav_docs: set[str] = set()
+    ncx_hrefs: list[str] = []
+    spine_el = opf.find(".//opf:spine", ns)
+    toc_id = (spine_el.get("toc") if spine_el is not None else "") or ""
+    for item_id, href, media, props in manifest_items:
+        if "nav" in props.split():
+            target, _ = _epub_resolve_href(opf_dir, href, names)
+            if target:
+                nav_docs.add(target)
+        if item_id == toc_id or "dtbncx" in media or href.lower().endswith(".ncx"):
+            ncx_hrefs.append(href)
+
+    for href in ncx_hrefs:
+        target, _ = _epub_resolve_href(opf_dir, href, names)
+        if not target:
+            continue
+        try:
+            root = _safe_xml_root(_zip_read(zf, target))
+        except BookImportError:
+            continue
+        for nav in root.iter():
+            if nav.tag.rsplit("}", 1)[-1] != "navPoint":
+                continue
+            label = ""
+            src = ""
+            for child in nav:
+                ctag = child.tag.rsplit("}", 1)[-1]
+                if ctag == "navLabel":
+                    text_el = next(
+                        (
+                            c
+                            for c in child
+                            if c.tag.rsplit("}", 1)[-1] == "text"
+                        ),
+                        None,
+                    )
+                    if text_el is not None:
+                        label = " ".join("".join(text_el.itertext()).split())
+                elif ctag == "content":
+                    src = child.get("src") or ""
+            target_doc, _ = _epub_resolve_href(opf_dir, src, names)
+            if target_doc and label and target_doc not in titles:
+                titles[target_doc] = label[:200]
+        if titles:
+            break
+
+    if not titles:
+        for target in sorted(nav_docs):
+            try:
+                html_text = _decode_text(_zip_read(zf, target))
+            except BookImportError:
+                continue
+            parser = _NavLinksParser()
+            try:
+                parser.feed(html_text)
+                parser.close()
+            except Exception:
+                continue
+            for href, text in parser.links:
+                target_doc, _ = _epub_resolve_href(opf_dir, href, names)
+                if target_doc and text and target_doc not in titles:
+                    titles[target_doc] = " ".join(text.split())[:200]
+            if titles:
+                break
+    return titles, nav_docs
+
+
+def _normalize_document_headings(md: str) -> str:
+    """把单篇文档的首个标题提升为一级，避免子标题层级干扰章切分。"""
+    lines = md.splitlines()
+    first_level: int | None = None
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        m = _ATX_RE.match(stripped)
+        if m:
+            level = len(m.group(1))
+            if first_level is None:
+                first_level = level
+            new_level = max(1, min(6, level - first_level + 1))
+            out.append("#" * new_level + " " + m.group(2).strip())
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _epub_document_markdown(
+    html_text: str,
+    *,
+    target: str,
+    toc_titles: dict[str, str],
+    nav_docs: set[str],
+    book_title: str,
+    fallback_index: int,
+) -> str:
+    if target and target in nav_docs:
+        return ""
+    md = _html_to_markdown(html_text)
+    if not md.strip():
+        return ""
+    lines = [ln.strip() for ln in md.splitlines() if ln.strip()]
+    has_heading = any(_ATX_RE.match(ln) for ln in lines)
+    toc_title = toc_titles.get(target, "") if target else ""
+    first_line = lines[0] if lines else ""
+    if _looks_like_toc_document(html_text, md, toc_title or first_line):
+        return ""
+    if has_heading:
+        return _normalize_document_headings(md)
+
+    doc_title = toc_title
+    strip_first = False
+    if doc_title:
+        if first_line and _norm_heading(first_line) == _norm_heading(doc_title):
+            strip_first = True
+    else:
+        candidate = _plain_line_title(first_line)
+        if candidate:
+            doc_title = candidate
+            strip_first = True
+        else:
+            head_title = _html_head_title(html_text)
+            if head_title and _norm_heading(head_title) != _norm_heading(book_title):
+                doc_title = head_title
+            else:
+                doc_title = f"第{fallback_index}章"
+    if strip_first:
+        kept: list[str] = []
+        removed = False
+        for line in md.splitlines():
+            if not removed and line.strip() == first_line:
+                removed = True
+                continue
+            kept.append(line)
+        md = "\n".join(kept).strip()
+    if not md.strip():
+        return ""
+    return f"# {doc_title}\n\n{md}"
 
 
 _XML_ENTITY_RE = re.compile(rb"<!\s*ENTITY\b", re.IGNORECASE)
@@ -437,13 +888,19 @@ def _extract_epub(data: bytes, fallback_title: str) -> tuple[str, str]:
             if title_el is not None and (title_el.text or "").strip():
                 book_title = title_el.text.strip()
             manifest: dict[str, tuple[str, str]] = {}
+            manifest_items: list[tuple[str, str, str, str]] = []
             for item in opf.findall(".//opf:manifest/opf:item", ns):
                 item_id = item.get("id") or ""
                 href = item.get("href") or ""
                 media = (item.get("media-type") or "").lower()
+                props = (item.get("properties") or "").lower()
                 if item_id and href:
                     manifest[item_id] = (href, media)
+                    manifest_items.append((item_id, href, media, props))
             opf_dir = posixpath.dirname(opf_path)
+            toc_titles, nav_docs = _epub_toc_titles(
+                zf, names, opf, opf_dir, manifest_items, ns
+            )
             for ref in opf.findall(".//opf:spine/opf:itemref", ns):
                 idref = ref.get("idref") or ""
                 item = manifest.get(idref)
@@ -452,23 +909,24 @@ def _extract_epub(data: bytes, fallback_title: str) -> tuple[str, str]:
                 href, media = item
                 if media and "html" not in media and "xml" not in media:
                     continue
-                target = posixpath.normpath(posixpath.join(opf_dir, href))
-                if target.startswith("../") or target not in names:
+                target, _ = _epub_resolve_href(opf_dir, href, names)
+                if not target:
                     continue
                 raw = _zip_read(zf, target)
                 if target.lower().endswith((".xhtml", ".html", ".htm", ".xml")):
                     html_text = _decode_text(raw)
                 else:
                     continue
-                md = _html_to_markdown(html_text)
+                md = _epub_document_markdown(
+                    html_text,
+                    target=target,
+                    toc_titles=toc_titles,
+                    nav_docs=nav_docs,
+                    book_title=book_title,
+                    fallback_index=len(spine_docs) + 1,
+                )
                 if not md.strip():
                     continue
-                has_heading = any(
-                    _ATX_RE.match(ln.strip()) for ln in md.splitlines()
-                )
-                if not has_heading:
-                    doc_title = _html_title(html_text) or f"第{len(spine_docs) + 1}章"
-                    md = f"# {doc_title}\n\n{md}"
                 spine_docs.append(md)
 
         if not spine_docs:
@@ -480,17 +938,172 @@ def _extract_epub(data: bytes, fallback_title: str) -> tuple[str, str]:
             )
             for name in html_names[:200]:
                 html_text = _decode_text(_zip_read(zf, name))
-                md = _html_to_markdown(html_text)
+                md = _epub_document_markdown(
+                    html_text,
+                    target=name,
+                    toc_titles={},
+                    nav_docs=set(),
+                    book_title=book_title,
+                    fallback_index=len(spine_docs) + 1,
+                )
                 if not md.strip():
                     continue
-                has_heading = any(_ATX_RE.match(ln.strip()) for ln in md.splitlines())
-                if not has_heading:
-                    doc_title = _html_title(html_text) or f"第{len(spine_docs) + 1}章"
-                    md = f"# {doc_title}\n\n{md}"
                 spine_docs.append(md)
         if not spine_docs:
             raise BookImportError("EPUB 中未解析到正文内容")
         return book_title or fallback_title, "\n\n".join(spine_docs)
+
+
+def _extract_epub_cover_and_author(
+    data: bytes,
+) -> tuple[tuple[bytes, str] | None, str]:
+    try:
+        zf = _open_zip(data, "EPUB")
+    except BookImportError:
+        return None, ""
+    with zf:
+        names = set(zf.namelist())
+        try:
+            opf_path = ""
+            if "META-INF/container.xml" in names:
+                container = _safe_xml_root(
+                    _zip_read(zf, "META-INF/container.xml")
+                )
+                rootfile = container.find(
+                    ".//{urn:oasis:names:tc:opendocument:xmlns:container}rootfile"
+                )
+                if rootfile is not None:
+                    opf_path = rootfile.get("full-path") or ""
+            if not opf_path or opf_path not in names:
+                return None, ""
+            opf = _safe_xml_root(_zip_read(zf, opf_path))
+        except BookImportError:
+            return None, ""
+
+        ns = {
+            "opf": "http://www.idpf.org/2007/opf",
+            "dc": "http://purl.org/dc/elements/1.1/",
+        }
+        author = ""
+        creator = opf.find(".//dc:creator", ns)
+        if creator is not None:
+            author = " ".join("".join(creator.itertext()).split())[:120]
+        opf_dir = posixpath.dirname(opf_path)
+
+        manifest_by_id: dict[str, tuple[str, str, str]] = {}
+        manifest_order: list[tuple[str, str, str, str]] = []
+        for item in opf.findall(".//opf:manifest/opf:item", ns):
+            item_id = item.get("id") or ""
+            href = item.get("href") or ""
+            media = (item.get("media-type") or "").lower()
+            props = (item.get("properties") or "").lower()
+            if item_id and href:
+                manifest_by_id[item_id] = (href, media, props)
+                manifest_order.append((item_id, href, media, props))
+
+        candidate_hrefs: list[str] = []
+
+        def add_candidate(href: str) -> None:
+            value = (href or "").strip()
+            if value and value not in candidate_hrefs:
+                candidate_hrefs.append(value)
+
+        for _, href, _, props in manifest_order:
+            if "cover-image" in props.split():
+                add_candidate(href)
+        metadata = opf.find(".//opf:metadata", ns)
+        if metadata is not None:
+            for child in metadata:
+                if child.tag.rsplit("}", 1)[-1] != "meta":
+                    continue
+                if (child.get("name") or "").strip().lower() != "cover":
+                    continue
+                cover_id = (child.get("content") or "").strip()
+                if cover_id in manifest_by_id:
+                    add_candidate(manifest_by_id[cover_id][0])
+        for ref in opf.findall(".//opf:guide/opf:reference", ns):
+            if (ref.get("type") or "").strip().lower() == "cover":
+                add_candidate(ref.get("href") or "")
+        for item_id, href, media, _ in manifest_order:
+            low_id = item_id.lower()
+            base = posixpath.basename(href).lower()
+            if media.startswith("image/") and (
+                "cover" in low_id or "cover" in base
+            ):
+                add_candidate(href)
+
+        def read_cover(target: str) -> tuple[bytes, str] | None:
+            try:
+                raw = _zip_read(zf, target)
+            except BookImportError:
+                return None
+            return normalize_cover_image(
+                raw, max_bytes=app_config.MAX_BOOK_COVER_BYTES
+            )
+
+        for href in candidate_hrefs:
+            target, _ = _epub_resolve_href(opf_dir, href, names)
+            if not target:
+                continue
+            if target.lower().endswith((".xhtml", ".html", ".htm")):
+                try:
+                    html_text = _decode_text(_zip_read(zf, target))
+                except BookImportError:
+                    continue
+                page_dir = posixpath.dirname(target)
+                for pattern in (
+                    r"<img\b[^>]*\bsrc=[\"']([^\"']+)",
+                    r"<image\b[^>]*(?:xlink:href|href)=[\"']([^\"']+)",
+                ):
+                    match = re.search(pattern, html_text, re.IGNORECASE)
+                    if not match:
+                        continue
+                    img_target, _ = _epub_resolve_href(
+                        page_dir, match.group(1), names
+                    )
+                    if not img_target:
+                        continue
+                    cover = read_cover(img_target)
+                    if cover:
+                        return cover, author
+                continue
+            cover = read_cover(target)
+            if cover:
+                return cover, author
+
+        for name in sorted(names):
+            base = posixpath.basename(name).lower()
+            if base.startswith("cover") and base.endswith(
+                (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
+            ):
+                cover = read_cover(name)
+                if cover:
+                    return cover, author
+        return None, author
+
+
+def _ip_display_name(ip_id: str) -> str:
+    try:
+        from app.services.ip_loader import load_ip
+
+        return load_ip(ip_id).display_name.strip()
+    except Exception:
+        return ""
+
+
+def _import_cover_payload(
+    title: str, ip_id: str, data: bytes, suffix: str
+) -> tuple[tuple[bytes, str] | None, str]:
+    author = ""
+    if suffix in _EPUB_SUFFIXES:
+        cover, author = _extract_epub_cover_and_author(data)
+        if cover:
+            return cover, author
+    narrator = _ip_display_name(ip_id)
+    return (
+        generate_template_cover(title, author=author, narrator=narrator),
+        author,
+    )
 
 
 def _docx_heading_level(style: str) -> int:
@@ -556,16 +1169,18 @@ def split_book_bytes(filename: str, data: bytes) -> ParsedBook:
     cleaned = [
         BookChapter(title=(ch.title or f"第{i + 1}章").strip(), body=ch.body.strip())
         for i, ch in enumerate(chapters)
-        if ch.body.strip()
+        if ch.body.strip() and not _is_toc_title(ch.title)
     ]
     if not cleaned:
         raise BookImportError("未解析到可朗读的正文内容")
     if len(cleaned) > _MAX_CHAPTERS:
         raise BookImportError(f"章节过多（上限 {_MAX_CHAPTERS} 章）")
+    quality_issues = validate_book_chapters(cleaned)
     return ParsedBook(
         title=title.strip() or "未命名",
         source_format=suffix.lstrip("."),
         chapters=cleaned,
+        quality_issues=quality_issues,
     )
 
 
@@ -608,13 +1223,31 @@ def save_book(
         )
     source = (rights_source or "").strip() or "整本导入"
     parsed = split_book_bytes(filename, data)
+    suffix = Path(filename or "").suffix.lower()
+    quality_issues = list(parsed.quality_issues)
+    quality_blocked = quality_issues_block(quality_issues)
+    cover_payload: tuple[bytes, str] | None = None
+    author = ""
+    try:
+        cover_payload, author = _import_cover_payload(
+            parsed.title, ip_id, data, suffix
+        )
+    except Exception:
+        logger.warning("自动生成书籍封面失败: %s", parsed.title, exc_info=True)
 
     stamp = datetime.now(UTC).strftime("%m%d-%H%M%S")
     book_id = f"{_slug(parsed.title, 'book', 24)}-{stamp}-{uuid.uuid4().hex[:6]}"
     book_dir = _book_dir(ip_id, book_id)
     book_dir.mkdir(parents=True, exist_ok=True)
     created = False
+    source_suffix = suffix if suffix in SUPPORTED_BOOK_SUFFIXES else ".txt"
+    source_file = f"source{source_suffix}"
     try:
+        # 保留原始文件，便于后续在书籍页面直接重新解析/换拆章规则
+        atomic_write_bytes(book_dir / source_file, data)
+        if cover_payload is not None:
+            cover_bytes, cover_name = cover_payload
+            atomic_write_bytes(book_dir / cover_name, cover_bytes)
         chapters_meta: list[dict[str, Any]] = []
         for idx, chapter in enumerate(parsed.chapters, start=1):
             title_slug = _slug(chapter.title, "chapter", 36)
@@ -650,18 +1283,28 @@ def save_book(
             "title": parsed.title,
             "source_filename": Path(filename).name,
             "source_format": parsed.source_format,
+            "source_file": source_file,
+            "source_size": len(data),
+            "author": author,
             "rights": {"kind": kind, "source": source},
             "created_at": datetime.now(UTC).isoformat(),
             "chapter_count": len(chapters_meta),
             "chapters": chapters_meta,
             "book_dir": str(book_dir.resolve()),
         }
+        if quality_blocked:
+            meta["auto_enqueue_blocked"] = True
         atomic_write_text(
             book_dir / "book.json",
             json.dumps(meta, ensure_ascii=False, indent=2),
         )
         created = True
-        return meta
+        return {
+            **meta,
+            "quality_issues": quality_issues,
+            "quality_issue_count": len(quality_issues),
+            "quality_blocked": quality_blocked,
+        }
     except BaseException:
         if not created:
             shutil.rmtree(book_dir, ignore_errors=True)
@@ -735,13 +1378,10 @@ def _cover_fields(ip_id: str, book_id: str) -> dict[str, Any]:
 
 
 def _cover_filename_for(data: bytes) -> str:
-    if data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return "cover.png"
-    if data.startswith(b"\xff\xd8\xff"):
-        return "cover.jpg"
-    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "cover.webp"
-    raise BookImportError("封面仅支持 PNG / JPG / WebP 图片")
+    filename = cover_filename_for(data)
+    if not filename:
+        raise BookImportError("封面仅支持 PNG / JPG / WebP 图片")
+    return filename
 
 
 def save_cover(ip_id: str, book_id: str, data: bytes) -> dict[str, Any]:
@@ -764,6 +1404,36 @@ def save_cover(ip_id: str, book_id: str, data: bytes) -> dict[str, Any]:
         **_cover_fields(ip_id, book_id),
         "size_bytes": len(data),
     }
+
+
+def ensure_book_cover(
+    ip_id: str, book_id: str, *, source_epub: bytes | None = None
+) -> dict[str, Any]:
+    meta = load_book(ip_id, book_id)
+    existing = cover_info(ip_id, book_id)
+    if existing:
+        return {"created": False, **_cover_fields(ip_id, book_id)}
+    author = str(meta.get("author") or "").strip()
+    payload: tuple[bytes, str] | None = None
+    if source_epub:
+        payload, epub_author = _extract_epub_cover_and_author(source_epub)
+        if epub_author and not author:
+            author = epub_author
+    if payload is None:
+        payload = generate_template_cover(
+            str(meta.get("title") or book_id),
+            author=author,
+            narrator=_ip_display_name(ip_id),
+        )
+    data, filename = payload
+    book_dir = _book_dir(ip_id, book_id)
+    atomic_write_bytes(book_dir / filename, data)
+    if author and not meta.get("author"):
+        atomic_write_text(
+            book_dir / "book.json",
+            json.dumps({**meta, "author": author}, ensure_ascii=False, indent=2),
+        )
+    return {"created": True, **_cover_fields(ip_id, book_id)}
 
 
 _FRONT_MATTER_EDIT_RE = re.compile(
@@ -1261,8 +1931,11 @@ def _book_detail_with_stats(
     ip_id: str, book_id: str
 ) -> tuple[dict[str, Any], dict[str, int]]:
     meta = load_book(ip_id, book_id)
+    detail_meta = dict(meta)
+    quality_blocked = bool(detail_meta.pop("auto_enqueue_blocked", False))
     _, groups, stats = _reconcile_book_jobs(ip_id, book_id, meta)
     chapters_view = _chapter_views(ip_id, meta, groups)
+    quality_issues = validate_book_chapters(meta.get("chapters") or [])
     counts = {
         "queued": 0,
         "running": 0,
@@ -1290,9 +1963,12 @@ def _book_detail_with_stats(
         + counts["failed"],
     }
     return {
-        **meta,
+        **detail_meta,
         "chapters": chapters_view,
         "jobs": summary,
+        "quality_issues": quality_issues,
+        "quality_issue_count": len(quality_issues),
+        "quality_blocked": quality_blocked,
         **_cover_fields(ip_id, book_id),
     }, stats
 
@@ -1338,6 +2014,8 @@ def list_books(ip_id: str | None = None) -> list[dict[str, Any]]:
                     "chapter_count": total,
                     "created_at": detail.get("created_at") or "",
                     "rights": detail.get("rights") or {},
+                    "quality_issue_count": int(detail.get("quality_issue_count") or 0),
+                    "quality_blocked": bool(detail.get("quality_blocked")),
                     **_cover_fields(ip_dir.name, book_dir.name),
                     "jobs": {
                         "queued": int(jobs_summary.get("queued") or 0),
@@ -1364,6 +2042,13 @@ def enqueue_book(
     force: bool = False,
 ) -> dict[str, Any]:
     meta = load_book(ip_id, book_id)
+    if meta.get("auto_enqueue_blocked"):
+        meta.pop("auto_enqueue_blocked", None)
+        meta["updated_at"] = datetime.now(UTC).isoformat()
+        atomic_write_text(
+            _book_dir(ip_id, book_id) / "book.json",
+            json.dumps(meta, ensure_ascii=False, indent=2),
+        )
     paths = [
         Path(ch["manuscript_path"])
         for ch in (meta.get("chapters") or [])
@@ -1407,6 +2092,17 @@ def fill_incomplete_book(
 ) -> dict[str, Any]:
     """补队从未入队的 pending 章（瞬时失败由 job_store.reopen_transient_failures 重开）。"""
     meta = load_book(ip_id, book_id)
+    if meta.get("auto_enqueue_blocked"):
+        return {
+            "ok": True,
+            "ip_id": ip_id,
+            "book_id": book_id,
+            "queued": [],
+            "skipped": [],
+            "queued_count": 0,
+            "skipped_count": 0,
+            "blocked_by_quality": True,
+        }
     rights = meta.get("rights") or {}
     job_store.link_jobs_to_book(
         ip_id=ip_id,
@@ -1576,6 +2272,428 @@ def delete_book(ip_id: str, book_id: str) -> dict[str, Any]:
         "chapter_count": int(meta.get("chapter_count") or len(meta.get("chapters") or [])),
         "removed_jobs": len(jobs),
         "removed_export_dirs": removed_exports,
+    }
+
+
+def _book_source_path(
+    meta: dict[str, Any], book_dir: Path
+) -> tuple[str, Path] | None:
+    source_name = str(meta.get("source_file") or "").strip()
+    if not source_name:
+        return None
+    candidate = (book_dir / Path(source_name).name).resolve()
+    if not candidate.is_relative_to(book_dir.resolve()) or not candidate.is_file():
+        return None
+    filename = str(meta.get("source_filename") or candidate.name)
+    return filename, candidate
+
+
+def _parse_reparse_input(
+    meta: dict[str, Any],
+    book_dir: Path,
+    *,
+    data: bytes | None,
+    filename: str | None,
+) -> tuple[ParsedBook, str, bool]:
+    if data is not None:
+        source_filename = Path(filename or meta.get("source_filename") or "book.txt").name
+        parsed = split_book_bytes(source_filename, data)
+        return parsed, source_filename, True
+    stored = _book_source_path(meta, book_dir)
+    if stored is None:
+        raise BookImportError(
+            "该书未保存原始源文件（旧版本导入），请在重新解析时上传原始文档"
+        )
+    source_filename, source_path = stored
+    try:
+        raw = source_path.read_bytes()
+    except OSError as exc:
+        raise BookImportError("原始源文件读取失败") from exc
+    parsed = split_book_bytes(source_filename, raw)
+    return parsed, source_filename, False
+
+
+def _reparse_chapter_body(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    try:
+        _, body = _split_manuscript_body(text, path.name)
+    except BookImportError:
+        return text.strip()
+    return body.strip()
+
+
+def _chapter_manuscript_content(
+    *,
+    episode_id: str,
+    title: str,
+    index: int,
+    body: str,
+    book_id: str,
+    rights_kind: str,
+    rights_source: str,
+) -> str:
+    return (
+        "---\n"
+        f"episode_id: {_yaml_str(episode_id)}\n"
+        f"title: {_yaml_str(title)}\n"
+        "rights:\n"
+        f"  kind: {rights_kind}\n"
+        f"  source: {_yaml_str(rights_source)}\n"
+        f"book_id: {_yaml_str(book_id)}\n"
+        f"chapter_index: {index}\n"
+        "---\n\n"
+        f"{body.rstrip()}\n"
+    )
+
+
+def preview_reparse(
+    ip_id: str,
+    book_id: str,
+    *,
+    data: bytes | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    """预览重新解析结果（不落盘）：可用保存的原始源文件或本次上传的新文件。"""
+    meta = load_book(ip_id, book_id)
+    book_dir = _book_dir(ip_id, book_id)
+    parsed, source_filename, from_upload = _parse_reparse_input(
+        meta, book_dir, data=data, filename=filename
+    )
+    issues = list(parsed.quality_issues)
+    chapters = [
+        {
+            "index": idx,
+            "title": ch.title,
+            "chars": len(ch.body),
+            "preview": ch.body[:80],
+        }
+        for idx, ch in enumerate(parsed.chapters, start=1)
+    ]
+    return {
+        "ok": True,
+        "ip_id": ip_id,
+        "book_id": book_id,
+        "title": parsed.title,
+        "current_title": str(meta.get("title") or ""),
+        "source_filename": source_filename,
+        "source_format": parsed.source_format,
+        "source_from_upload": from_upload,
+        "chapter_count": len(chapters),
+        "chapters": chapters,
+        "quality_issues": issues,
+        "quality_issue_count": len(issues),
+        "quality_blocked": quality_issues_block(issues),
+    }
+
+
+def reparse_book(
+    ip_id: str,
+    book_id: str,
+    *,
+    data: bytes | None = None,
+    filename: str | None = None,
+    title: str | None = None,
+    enqueue: bool = False,
+    tts_provider: str | None = None,
+    ambient: str | None = None,
+    voice_id: str | None = None,
+    reading_style: str | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """页面内重新解析：重拆章节并尽量保留未变章节的 episode_id 与已有音频。"""
+    meta = load_book(ip_id, book_id)
+    try:
+        safe_ip = validate_ip_id(ip_id)
+    except PathSecurityError as exc:
+        raise BookImportError(str(exc)) from exc
+    book_dir = _book_dir(ip_id, book_id)
+    parsed, source_filename, from_upload = _parse_reparse_input(
+        meta, book_dir, data=data, filename=filename
+    )
+
+    # 仍有活动任务时拒绝，避免任务结果写回旧文稿结构
+    job_store.link_jobs_to_book(
+        ip_id=safe_ip,
+        book_id=book_id,
+        manuscript_paths=_manifest_paths(meta),
+    )
+    existing_jobs = job_store.list_jobs(ip_id=safe_ip, book_id=book_id, limit=5000)
+    active = sum(
+        1
+        for job in existing_jobs
+        if job.get("status") in ("queued", "running")
+    )
+    if active:
+        raise BookBusyError(
+            f"《{meta.get('title') or book_id}》还有 {active} 个任务正在排队或合成，"
+            "请等待完成后再重新解析"
+        )
+
+    old_chapters = [
+        ch for ch in (meta.get("chapters") or []) if isinstance(ch, dict)
+    ]
+    old_by_body: dict[str, list[dict[str, Any]]] = {}
+    old_files: dict[str, Path] = {}
+    for ch in old_chapters:
+        raw_path = str(ch.get("manuscript_path") or "")
+        if not raw_path:
+            continue
+        old_path = Path(raw_path)
+        try:
+            old_path = _validated_manuscript_path(ip_id, book_id, old_path)
+        except BookImportError:
+            continue
+        old_files[str(ch.get("episode_id") or "")] = old_path
+        body = _reparse_chapter_body(old_path)
+        if body:
+            old_by_body.setdefault(body, []).append(
+                {
+                    "episode_id": str(ch.get("episode_id") or ""),
+                    "title": str(ch.get("title") or ""),
+                    "path": old_path,
+                }
+            )
+
+    rights = meta.get("rights") or {}
+    rights_kind = str(rights.get("kind") or "original")
+    rights_source = str(rights.get("source") or "重新解析")
+    old_ids = {str(ch.get("episode_id") or "") for ch in old_chapters}
+    reserved_ids: set[str] = set()
+    reused_entries: list[dict[str, Any]] = []
+    new_entries: list[dict[str, Any]] = []
+    preserved = 0
+    created = 0
+
+    for idx, chapter in enumerate(parsed.chapters, start=1):
+        new_title = (chapter.title or f"第{idx}章").strip()
+        new_body = chapter.body.strip()
+        match: dict[str, Any] | None = None
+        candidates = old_by_body.get(new_body)
+        if candidates:
+            for pos, candidate in enumerate(candidates):
+                if candidate["title"].strip() == new_title:
+                    match = candidates.pop(pos)
+                    break
+            if match is None:
+                match = candidates.pop(0)
+        if match is not None:
+            episode_id = str(match["episode_id"])
+            if not episode_id or episode_id in reserved_ids:
+                match = None
+            else:
+                reserved_ids.add(episode_id)
+                reused_entries.append(
+                    {
+                        "index": idx,
+                        "episode_id": episode_id,
+                        "title": new_title,
+                        "chars": len(new_body),
+                        "manuscript_path": str(match["path"]),
+                        "filename": match["path"].name,
+                        "body": new_body,
+                        "reused": True,
+                    }
+                )
+                preserved += 1
+                continue
+        base = f"ch{idx:03d}-{_slug(new_title, 'chapter', 36)}"
+        digest = hashlib.sha1(new_body.encode("utf-8")).hexdigest()[:8]
+        candidates_ids = [base, f"{base}-{digest}"]
+        counter = 2
+        episode_id = candidates_ids[-1]
+        while True:
+            conflict = (
+                episode_id in reserved_ids
+                or episode_id in old_ids
+                or (book_dir / f"{episode_id}.md").exists()
+                or (app_config.EXPORT_DIR / safe_ip / episode_id).exists()
+            )
+            if not conflict:
+                break
+            episode_id = f"{base}-{digest[-6:]}-{counter}"
+            counter += 1
+        reserved_ids.add(episode_id)
+        path = book_dir / f"{episode_id}.md"
+        new_entries.append(
+            {
+                "index": idx,
+                "episode_id": episode_id,
+                "title": new_title,
+                "chars": len(new_body),
+                "manuscript_path": str(path.resolve()),
+                "filename": path.name,
+                "body": new_body,
+                "reused": False,
+            }
+        )
+        created += 1
+
+    new_entries_all = sorted(
+        [*reused_entries, *new_entries], key=lambda item: int(item["index"])
+    )
+    new_paths = {
+        str(Path(item["manuscript_path"]).resolve()) for item in new_entries_all
+    }
+    unmatched_old = [
+        ch
+        for ch in old_chapters
+        if str(ch.get("episode_id") or "") not in reserved_ids
+    ]
+
+    # 备份旧书目录（book.json、章节、源文件、封面）
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S-%f")
+    backup_dir = (
+        app_config.UPLOAD_DIR
+        / "reparse-backups"
+        / safe_ip
+        / book_id
+        / stamp
+    )
+    try:
+        backup_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(book_dir, backup_dir)
+    except OSError as exc:
+        raise BookImportError(f"重新解析备份失败，未修改书籍：{exc}") from exc
+
+    # 写入新章节文稿（复用章节保留原路径/episode_id）
+    for item in new_entries_all:
+        path = Path(item["manuscript_path"])
+        content = _chapter_manuscript_content(
+            episode_id=item["episode_id"],
+            title=item["title"],
+            index=int(item["index"]),
+            body=item["body"],
+            book_id=book_id,
+            rights_kind=rights_kind,
+            rights_source=rights_source,
+        )
+        atomic_write_text(path, content)
+
+    old_source_name = str(meta.get("source_file") or "").strip()
+    source_file = old_source_name
+    if from_upload:
+        source_suffix = Path(source_filename).suffix.lower()
+        if not source_suffix or source_suffix not in SUPPORTED_BOOK_SUFFIXES:
+            source_suffix = f".{parsed.source_format or 'txt'}"
+        source_file = f"source{source_suffix}"
+        atomic_write_bytes(book_dir / source_file, data or b"")
+    if old_source_name and source_file and old_source_name != source_file:
+        (book_dir / Path(old_source_name).name).unlink(missing_ok=True)
+
+    # 清理未复用的旧章节文件/任务；旧音频导出目录保留，避免误删历史文件
+    removed_manuscripts = 0
+    stale_paths: list[str] = []
+    for ch in unmatched_old:
+        raw = str(ch.get("manuscript_path") or "")
+        if not raw:
+            continue
+        path = Path(raw)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        key = str(resolved)
+        if key in new_paths:
+            continue
+        stale_paths.extend([raw, key])
+        if resolved.is_file():
+            try:
+                resolved.unlink()
+                removed_manuscripts += 1
+            except OSError:
+                pass
+    removed_jobs = job_store.delete_jobs_for_paths(
+        ip_id=safe_ip, book_id=book_id, manuscript_paths=stale_paths
+    )
+
+    if title is not None and str(title).strip():
+        final_title = _clean_edit_title(title, "书籍名称")
+    elif not from_upload and str(meta.get("title") or "").strip():
+        # 源文件未变时保留用户可能改过的书名
+        final_title = str(meta.get("title") or "").strip()
+    else:
+        final_title = parsed.title
+    quality_issues = list(parsed.quality_issues)
+    quality_blocked = quality_issues_block(quality_issues)
+    chapters_meta = [
+        {
+            "index": item["index"],
+            "episode_id": item["episode_id"],
+            "title": item["title"],
+            "chars": item["chars"],
+            "manuscript_path": item["manuscript_path"],
+            "filename": item["filename"],
+        }
+        for item in new_entries_all
+    ]
+    updated_meta: dict[str, Any] = {
+        **meta,
+        "title": final_title,
+        "source_filename": source_filename,
+        "source_format": parsed.source_format,
+        "source_file": source_file,
+        "source_size": (
+            len(data) if from_upload and data is not None else meta.get("source_size")
+        ),
+        "chapter_count": len(chapters_meta),
+        "chapters": chapters_meta,
+        "updated_at": datetime.now(UTC).isoformat(),
+        "reparsed_at": datetime.now(UTC).isoformat(),
+    }
+    if quality_blocked:
+        updated_meta["auto_enqueue_blocked"] = True
+    else:
+        updated_meta.pop("auto_enqueue_blocked", None)
+    atomic_write_text(
+        book_dir / "book.json",
+        json.dumps(updated_meta, ensure_ascii=False, indent=2),
+    )
+
+    queued: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    enqueue_skipped = ""
+    if enqueue and quality_blocked:
+        enqueue_skipped = "quality_blocked"
+    elif enqueue:
+        batch = enqueue_book(
+            ip_id=safe_ip,
+            book_id=book_id,
+            tts_provider=tts_provider,
+            ambient=ambient,
+            voice_id=voice_id,
+            reading_style=reading_style,
+            force=force,
+        )
+        queued = batch.get("queued") or []
+        skipped = batch.get("skipped") or []
+
+    return {
+        "ok": True,
+        "reparsed": True,
+        "ip_id": safe_ip,
+        "book_id": book_id,
+        "title": final_title,
+        "source_filename": source_filename,
+        "source_format": parsed.source_format,
+        "source_from_upload": from_upload,
+        "backup_dir": str(backup_dir),
+        "chapter_count": len(chapters_meta),
+        "preserved_chapters": preserved,
+        "new_chapters": created,
+        "removed_chapters": len(unmatched_old),
+        "removed_manuscripts": removed_manuscripts,
+        "removed_jobs": removed_jobs,
+        "quality_issues": quality_issues,
+        "quality_issue_count": len(quality_issues),
+        "quality_blocked": quality_blocked,
+        "enqueue_skipped": enqueue_skipped,
+        "queued": queued,
+        "skipped": skipped,
+        "queued_count": len(queued),
+        "skipped_count": len(skipped),
     }
 
 

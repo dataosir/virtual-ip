@@ -72,7 +72,12 @@ docker compose up -d --build
 |------|------|------|
 | `PORT` | `8091` | 宿主机映射端口 |
 | `JOB_WORKER_COUNT` | `4` | 并行合成线程 |
-| `TTS_SEGMENT_CONCURRENCY` | `3` | 单章内并发 TTS 段数（edge/qwen） |
+| `TTS_SEGMENT_CONCURRENCY` | `3` | 单章内初始并发 TTS 段数（edge/qwen） |
+| `TTS_SEGMENT_CONCURRENCY_MIN` / `MAX` | `1` / `8` | 自适应并发下/上限 |
+| `TTS_ADAPTIVE_CONCURRENCY` | `true` | 成功逐步加并发、失败减半；`false` 固定为 `TTS_SEGMENT_CONCURRENCY` |
+| `TTS_CACHE_ENABLED` | `true` | 分段音频缓存开关 |
+| `TTS_CACHE_DIR` | `DATA_DIR/tts_cache` | 缓存目录；容器内需位于持久化卷以跨重启复用 |
+| `TTS_CACHE_MAX_MB` / `TTS_CACHE_TTL_DAYS` | `2048` / `30` | 缓存容量与过期清理（0 表示不按该维度清理） |
 | `TTS_PROVIDER` | `edge` | `edge` / `qwen` / `mock` |
 | `ENABLE_DOCS` | `1`（compose） | 是否开 `/docs` |
 

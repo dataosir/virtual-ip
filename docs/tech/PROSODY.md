@@ -22,7 +22,8 @@
 |------|------|-------------|
 | 自动句末停顿 | `。！？` 后插入 `[pause:N]` | `TTS_PAUSE_SENTENCE_MS`（默认 380） |
 | 短句合并 | edge/qwen 按 `TTS_SEGMENT_CHUNK_CHARS`（560）合并短句，句内标点由引擎自然停顿；`>= TTS_SEGMENT_PAUSE_SPLIT_MS`（550）的停顿仍切段插静音 | |
-| 段并发 | 单章内最多同时合成 `TTS_SEGMENT_CONCURRENCY`（3）段，网络失败多时调小 | |
+| 段并发 | 初始并发 `TTS_SEGMENT_CONCURRENCY`（3），范围 `TTS_SEGMENT_CONCURRENCY_MIN`（1）~ `TTS_SEGMENT_CONCURRENCY_MAX`（8）；`TTS_ADAPTIVE_CONCURRENCY=true` 时连续快速成功逐步加一、失败减半，并跨章节记住各引擎推荐并发 | `TTS_SEGMENT_CONCURRENCY*` / `TTS_ADAPTIVE_CONCURRENCY` |
+| 分段缓存 | 每段合成结果按「缓存版本 + 引擎 + 文本 + 音色/语速/音高 + instruct + 参考音指纹 + 引擎模型/语言等选项」写入 `TTS_CACHE_DIR`（默认 `data/tts_cache`）；缓存命中的片段直接复制进临时目录参与拼接，单段整篇结果同样走缓存；原子写入，按 TTL/容量清理；失败降级到备用引擎时按备用引擎单独缓存 | `TTS_CACHE_ENABLED`（默认 true）/ `TTS_CACHE_DIR` / `TTS_CACHE_MAX_MB`（2048）/ `TTS_CACHE_TTL_DAYS`（30） |
 | 段间停顿 | 空行分段后插入停顿 | `TTS_PAUSE_PARAGRAPH_MS`（默认 700） |
 | 披露后停顿 | `。 …… 正文` → 披露 pause | `TTS_PAUSE_DISCLOSURE_MS`（默认 550） |
 | 作者手写停顿 | 文稿 `{{pause:800}}` | 任意毫秒 |

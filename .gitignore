@@ -19,3 +19,5 @@ htmlcov/
 # CosyVoice 参考干声（本地生成/录制；勿提交他人声纹）
 assets/voices/*.wav
 !assets/voices/.gitkeep
+data/tts_cache/
+data/reparse-backup/

@@ -346,6 +346,32 @@ def delete_jobs_for_book(ip_id: str, book_id: str) -> tuple[int, list[dict[str, 
     return 0, jobs
 
 
+def delete_jobs_for_paths(
+    *, ip_id: str, book_id: str, manuscript_paths: list[str]
+) -> int:
+    """删除某本书里指定旧章节文稿对应的任务记录（重新解析清理孤立任务）。"""
+    if not manuscript_paths or not _db_path().is_file():
+        return 0
+    paths = [p for p in dict.fromkeys(str(x) for x in manuscript_paths if x)]
+    if not paths:
+        return 0
+    removed = 0
+    with _connect() as conn:
+        for start in range(0, len(paths), 400):
+            chunk = paths[start : start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"""
+                DELETE FROM produce_jobs
+                WHERE ip_id=? AND book_id=? AND manuscript_path IN ({placeholders})
+                """,
+                (ip_id, book_id, *chunk),
+            )
+            removed += int(cur.rowcount)
+        conn.commit()
+    return removed
+
+
 def export_dir_in_use(ip_id: str, export_dir: str) -> bool:
     if not export_dir or not _db_path().is_file():
         return False

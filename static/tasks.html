@@ -1045,12 +1045,12 @@
     }
 
     async function loadJobs({ quiet = false } = {}) {
+      const my = ++seq;
       if (loading) {
         pendingReload = true;
         return;
       }
       loading = true;
-      const my = ++seq;
       try {
         const data = await api("/api/jobs?" + queryString());
         if (my !== seq) return;
@@ -1120,12 +1120,19 @@
       }
     }
 
+    function showJobsLoading() {
+      $("listHint").textContent = "";
+      $("jobBox").className = "empty";
+      $("jobBox").textContent = "正在筛选…";
+    }
+
     async function onFilterChange() {
       state.status = $("fStatus").value;
       state.ip = $("fIp").value;
       state.book = $("fBook").value;
       state.limit = Number($("fLimit").value) || 20;
       state.offset = 0;
+      showJobsLoading();
       await loadJobs();
     }
 
@@ -1133,6 +1140,7 @@
       state.ip = $("fIp").value;
       state.book = "";
       state.offset = 0;
+      showJobsLoading();
       await loadBooks();
       await loadJobs();
     }

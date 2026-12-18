@@ -29,18 +29,22 @@ AMBIENT_TYPES: tuple[str, ...] = (
 )
 _MAX_VOLUME = 0.12
 _MIN_VOLUME = 0.01
+# 生成噪声的 RMS 本身偏低，先按音源校准到约 -20dBFS，再乘此增益映射用户音量配置
+_MIX_GAIN = 4.0
+_SIDECHAIN_FILTER = "threshold=0.08:ratio=2:attack=25:release=400"
 
+# 各音源末尾 volume 为响度校准（使不同环境音的 RMS 接近，避免雨声偏小/风声偏大）
 _NOISE_SOURCE = {
     "rain": "anoisesrc=color=pink:amplitude=0.55:sample_rate=44100:duration={dur:.3f},"
-    "highpass=f=900,lowpass=f=7000",
+    "highpass=f=900,lowpass=f=7000,volume=6dB",
     "heavy_rain": "anoisesrc=color=pink:amplitude=0.75:sample_rate=44100:duration={dur:.3f},"
-    "highpass=f=450,lowpass=f=8500",
+    "highpass=f=450,lowpass=f=8500,volume=2dB",
     "wind": "anoisesrc=color=brown:amplitude=0.8:sample_rate=44100:duration={dur:.3f},"
     "highpass=f=60,lowpass=f=550,tremolo=f=0.16:d=0.35",
     "ocean": "anoisesrc=color=brown:amplitude=0.85:sample_rate=44100:duration={dur:.3f},"
     "highpass=f=40,lowpass=f=700,tremolo=f=0.1:d=0.75",
     "stream": "anoisesrc=color=pink:amplitude=0.5:sample_rate=44100:duration={dur:.3f},"
-    "highpass=f=900,lowpass=f=6500,tremolo=f=0.7:d=0.18",
+    "highpass=f=900,lowpass=f=6500,tremolo=f=0.7:d=0.18,volume=8dB",
     "fire": "anoisesrc=color=brown:amplitude=0.8:sample_rate=44100:duration={dur:.3f},"
     "highpass=f=40,lowpass=f=420,tremolo=f=2.3:d=0.35",
     "white": "anoisesrc=color=white:amplitude=0.35:sample_rate=44100:duration={dur:.3f},"
@@ -124,14 +128,13 @@ def mix_ambient(
         logger.warning("无法读取音频时长，跳过环境音混音")
         return voice_path
 
-    vol = _clamp_volume(volume)
+    vol = _clamp_volume(volume) * _MIX_GAIN
     noise_filter = _NOISE_SOURCE[kind].format(dur=max(0.5, duration))
-    # 人声保留原样；环境音经侧链压缩随人声起伏自动压低，再叠加
+    # 人声保留原样；环境音仅在人声出现时轻度压低（约 3~4dB），避免被完全压没
     filter_complex = (
         "[0:a]aresample=44100,aformat=channel_layouts=mono[voice];"
         f"[1:a]volume={vol:.3f}[amb];"
-        "[amb][voice]sidechaincompress="
-        "threshold=0.02:ratio=12:attack=20:release=350[ducked];"
+        f"[amb][voice]sidechaincompress={_SIDECHAIN_FILTER}[ducked];"
         "[voice][ducked]amix=inputs=2:duration=first:dropout_transition=0:"
         "normalize=0[mix]"
     )

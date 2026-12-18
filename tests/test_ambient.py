@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -74,6 +75,39 @@ def test_mix_ambient_keeps_duration_and_falls_back(tmp_path: Path, monkeypatch) 
     assert mix_ambient(voice, "unknown", tmp_path / "bad.mp3") == voice
     monkeypatch.setattr(ambient_mod, "TTS_AMBIENT_ENABLED", False)
     assert mix_ambient(voice, "wind", tmp_path / "wind.mp3") == voice
+
+
+def test_mix_ambient_is_audible_in_silence(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg not available")
+    voice = tmp_path / "silence.mp3"
+    subprocess.run(
+        [
+            ffmpeg,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=44100:cl=mono:d=2",
+            "-c:a",
+            "libmp3lame",
+            str(voice),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    mixed = mix_ambient(voice, "rain", tmp_path / "rain.mp3")
+    proc = subprocess.run(
+        [ffmpeg, "-hide_banner", "-i", str(mixed), "-af", "volumedetect", "-f", "null", "-"],
+        capture_output=True,
+        text=True,
+    )
+    match = re.search(r"mean_volume: ([-\d.]+) dB", proc.stderr)
+    assert match
+    mean_db = float(match.group(1))
+    # 旧逻辑约 -51dB 几乎不可闻；校准后停顿底噪应在 -40 ~ -25dB 之间
+    assert -40.0 < mean_db < -25.0
 
 
 def test_compose_persists_validated_ambient(tmp_path: Path, monkeypatch) -> None:
